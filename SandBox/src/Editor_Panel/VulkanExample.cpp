@@ -2,6 +2,7 @@
 #include "SkyboxSettings.h"
 #include<Core/Application.h>
 #include<Pipeline/Passes/GbufferPass.h>
+#include<Pipeline/Passes/SSAOPass.h>
 #include<Pipeline/Passes/DeferredLight.h>
 #include <string_view>
 #include <Pipeline/Passes/TAAPass.h>
@@ -20,7 +21,7 @@
 namespace
 {
     constexpr const char* PreviewLabels[] = {"Final color", "Scene color (before post)", "World normal + model",
-        "Base color + AO", "Metallic / roughness", "Velocity", "Emissive", "Depth"};
+        "Base color + AO", "Metallic / roughness", "Velocity", "Emissive", "Depth", "SSAO"};
     constexpr const char* PreviewFormats[] = {"RGBA8 UNORM", "R8 UNORM", "R16F", "RG16F", "RGBA16F", "RGBA32F"};
     constexpr Format PreviewFormatValues[] = {Format::RGBA8_UNORM, Format::R8_UNORM, Format::R16F,
         Format::RG16F, Format::RGBA16F, Format::RGBA32F};
@@ -264,6 +265,34 @@ void VulkanExampleLayer::DrawPathTracingPanel()
     ImGui::End();
 }
 
+void VulkanExampleLayer::DrawSSAOPanel()
+{
+    ImGui::SetNextWindowSize(ImVec2(360, 290), ImGuiCond_FirstUseEver);
+    if (ImGui::Begin("Ambient Occlusion (SSAO)"))
+    {
+        auto& s = SSAOPass::GetSettings();
+        ImGui::SliderFloat("Radius", &s.radius, 0.05f, 3.0f, "%.3f");
+        ImGui::SliderFloat("Bias", &s.bias, 0.0f, 0.2f, "%.4f");
+        ImGui::SliderFloat("Intensity", &s.intensity, 0.0f, 3.0f, "%.2f");
+        ImGui::SliderFloat("Power", &s.power, 0.25f, 4.0f, "%.2f");
+        ImGui::SliderInt("Kernel Size", &s.kernelSize, 8, 64);
+
+        ImGui::Separator();
+        ImGui::Checkbox("Bilateral Blur", &s.blurEnabled);
+        if (s.blurEnabled)
+        {
+            ImGui::SliderInt("Blur Radius", &s.blurRadius, 1, 6);
+            ImGui::SliderFloat("Depth Sharpness", &s.blurDepthSharpness, 1.0f, 200.0f, "%.1f");
+            ImGui::SliderFloat("Normal Power", &s.blurNormalPower, 0.5f, 32.0f, "%.1f");
+        }
+
+        ImGui::Separator();
+        if (ImGui::Button("Reset SSAO"))
+            s = SSAOPass::Settings{};
+    }
+    ImGui::End();
+}
+
 void VulkanExampleLayer::DrawViewportPreviewControls()
 {
 	const auto previewLabel = std::string("Preview: ") + PreviewLabels[m_ViewportOutput] + "###PreviewSettings";
@@ -422,6 +451,10 @@ void VulkanExampleLayer::OnImGuiRender()
 	DrawPostProcessPanel();
 	if (m_PassManager.IsPassEnabled("PathTrace"))
 		DrawPathTracingPanel();
+	if (m_PassManager.IsPassEnabled("Gbuffer") &&
+		m_PassManager.IsPassEnabled("DeferredLight") &&
+		m_PassManager.IsPassEnabled("SSAO"))
+		DrawSSAOPanel();
 
 	DrawSkyboxSettings();
 
@@ -723,7 +756,7 @@ void VulkanExampleLayer::BuildRenderGraph(uint32_t width, uint32_t height)
 	{
 		const std::string_view name = pass->GetName();
 		if ((deferred && name == "Geometry") ||
-			(!deferred && (name == "Gbuffer" || name == "DeferredLight")))
+			(!deferred && (name == "Gbuffer" || name == "SSAO" || name == "DeferredLight")))
 			continue;
 		if (auto geometry = std::dynamic_pointer_cast<GeometryPass>(pass))
 			geometry->SetSampleCount(m_GeometryMSAAEnabled ? 4 : 1);
@@ -766,7 +799,7 @@ void VulkanExampleLayer::BuildRenderGraph(uint32_t width, uint32_t height)
     const char* previewSources[] = {"", pathTracing ? "PathTrace.SceneColor" : "Skybox.SceneColor",
         "Gbuffer.Normal", "Gbuffer.SceneColor", "Gbuffer.MetallicRoughness",
         deferred ? "ForwardOpaque.Velocity" : "Geometry.Velocity", "Gbuffer.Emissive",
-        deferred ? "ForwardOpaque.Depth" : "Geometry.Depth"};
+        deferred ? "ForwardOpaque.Depth" : "Geometry.Depth", "SSAO.AO"};
     m_ViewportRequestedSource = previewSources[m_ViewportOutput];
     {
         RenderGraph::Scope viewportScope(m_RenderGraph, "Viewport", false);

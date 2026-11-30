@@ -29,6 +29,7 @@ private:
 	void DrawViewportPreviewControls();
 	void DrawPostProcessPanel();
 	void DrawPathTracingPanel();
+	void DrawSSAOPanel();
 	void DrawViewportTools(const ImVec2& min, const ImVec2& max, bool hovered);
 	void DrawSkyboxSettings();
 	void SaveSkyboxSettings();

@@ -1,5 +1,6 @@
 #ifndef TS_GBUFFER_GLSL
 #define TS_GBUFFER_GLSL
+#include "ScreenSpaceCommon.glsl"
 // ABI v1, linear attachments, no sRGB render targets:
 // 0 RGBA16F: signed world unit normal + integer shading ID (0 lit, 1 unlit, 2 clear_coat, 3 subsurface).
 // 1 RGBA8_UNORM: linear baseColor + AO. 2 RG16F: metallic + perceptual roughness.
@@ -23,13 +24,7 @@ struct GBufferSurface {
     int shadingComplexity;
 };
 vec3 GBufferWorldPosition(vec2 uv, float depth, mat4 inverseViewProjection) {
-#ifdef TS_VULKAN
-    float clipDepth = depth;
-#else
-    float clipDepth = depth * 2.0 - 1.0;
-#endif
-    vec4 world = inverseViewProjection * vec4(uv * 2.0 - 1.0, clipDepth, 1.0);
-    return world.xyz / world.w;
+    return ReconstructWorldPosition(uv, depth, inverseViewProjection);
 }
 GBufferSurface DefaultGBufferSurface() {
     return GBufferSurface(vec3(0,0,1), TS_DEFAULT_LIT, vec3(1), 1.0,

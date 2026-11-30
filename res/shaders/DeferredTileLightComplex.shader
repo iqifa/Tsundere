@@ -23,6 +23,7 @@ layout(std430, binding = 1) readonly buffer LightBuffer { Light lights[]; };
 layout(std430, binding = 3) readonly buffer ComplexTileList { uint complexTiles[]; };
 layout(rgba16f, binding = 5) writeonly uniform image2D u_LightOutput;
 layout(binding = 13) uniform sampler2D u_Depth;
+layout(binding = 16) uniform sampler2D u_SSAO;
 
 // UE-style Complex Tile Shader: dispatched only on 8x8 tiles containing at least
 // one Complex pixel (ClearCoat / Subsurface).
@@ -49,7 +50,8 @@ void main()
     vec3 worldPos = GBufferWorldPosition(uv, depth, u_InvViewProjNoTrans);
     Surface surf = MakePBRSurface(worldPos, g.normal, u_ViewPos.xyz - worldPos, g.baseColor, g.metallic);
 
-    vec3 result = g.emissive + EvaluateAmbient(surf, u_Ambient.rgb) * g.ao;
+    float ssao = texture(u_SSAO, uv).r;
+    vec3 result = g.emissive + EvaluateAmbient(surf, u_Ambient.rgb) * (g.ao * ssao);
     int count = min(int(u_LightCounts + 0.5), lights.length());
     for (int i = 0; i < count; ++i)
     {

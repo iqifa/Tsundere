@@ -37,6 +37,8 @@ struct RGFrameData
 	struct CameraFrame
 	{
 		glm::mat4 View = glm::mat4(1.0f);
+		glm::mat4 Projection = glm::mat4(1.0f);
+		glm::mat4 JitteredProjection = glm::mat4(1.0f);
 		glm::mat4 ViewProj = glm::mat4(1.0f);
 		glm::mat4 JitteredViewProj = glm::mat4(1.0f);
 		glm::mat4 PrevViewProj = glm::mat4(1.0f);
@@ -63,6 +65,7 @@ struct RGFrameData
 		}
 
 		Camera.View = view;
+		Camera.Projection = projection;
 		Camera.ViewProj = projection * view;
 		glm::mat4 jitteredProjection = projection;
 		Camera.JitterUV = glm::vec2(0.0f);
@@ -75,6 +78,7 @@ struct RGFrameData
 			// With this perspective projection, [2][xy] shifts NDC by -2*sample/size.
 			Camera.JitterUV = -sample / glm::vec2(width, height);
 		}
+		Camera.JitteredProjection = jitteredProjection;
 		Camera.JitteredViewProj = jitteredProjection * view;
 		if (!Camera.HistoryValid)
 		{

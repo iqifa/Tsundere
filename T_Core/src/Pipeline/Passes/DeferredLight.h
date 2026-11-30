@@ -93,6 +93,7 @@ public:
 		m_Emissive = builder.ReadTexture("Gbuffer.Emissive");
 		m_Normal = builder.ReadTexture("Gbuffer.Normal");
 		m_MetallicRoughness = builder.ReadTexture("Gbuffer.MetallicRoughness");
+		m_SSAO = builder.ReadTexture("SSAO.AO");
 
 		RDGTextureDesc colorDesc;
 		colorDesc.width = m_Width;
@@ -174,6 +175,7 @@ public:
 		RHITexture2D* depthTex = context.GetTexture(m_Dep_Stencil);
 		RHITexture2D* emissiveTex = context.GetTexture(m_Emissive);
 		RHITexture2D* velocityTex = context.GetTexture(m_Velocity);
+		RHITexture2D* ssaoTex = m_SSAO.id != InvalidResourceId ? context.GetTexture(m_SSAO) : nullptr;
 
 #if TS_DEFERRED_LIGHT_MODE == TS_DEFERRED_LIGHT_MODE_UBER || TS_DEFERRED_DIRECTIONAL_FULLSCREEN_COMPLEX
 		cmd.SetDepthTest(false);
@@ -188,6 +190,7 @@ public:
 		m_DeferredDescriptorSet->BindTexture(13, depthTex ? depthTex : m_DefaultTex.get(), 13);
 		m_DeferredDescriptorSet->BindTexture(14, emissiveTex ? emissiveTex : m_DefaultTex.get(), 14);
 		m_DeferredDescriptorSet->BindTexture(15, velocityTex ? velocityTex : m_DefaultTex.get(), 15);
+		m_DeferredDescriptorSet->BindTexture(16, ssaoTex ? ssaoTex : m_DefaultTex.get(), 16);
 		m_DeferredDescriptorSet->Apply(0);
 
 		cmd.BindPipeline(m_DeferredPipeline);
@@ -251,6 +254,7 @@ public:
 		m_TileLightDescSet->BindTexture(13, depthTex ? depthTex : m_DefaultTex.get(), 13);
 		m_TileLightDescSet->BindTexture(14, emissiveTex ? emissiveTex : m_DefaultTex.get(), 14);
 		m_TileLightDescSet->BindTexture(15, velocityTex ? velocityTex : m_DefaultTex.get(), 15);
+		m_TileLightDescSet->BindTexture(16, ssaoTex ? ssaoTex : m_DefaultTex.get(), 16);
 		m_TileLightDescSet->Apply(0);
 
 		// Unlit-only tiles (offset 32 bytes)
@@ -333,6 +337,7 @@ private:
 			m_DeferredDescriptorSet->BindTexture(13, m_DefaultTex, 13);
 			m_DeferredDescriptorSet->BindTexture(14, m_DefaultTex, 14);
 			m_DeferredDescriptorSet->BindTexture(15, m_DefaultTex, 15);
+			m_DeferredDescriptorSet->BindTexture(16, m_DefaultTex, 16);
 			m_DeferredDescriptorSet->MarkBindingAsDynamic(0);
 		}
 		else
@@ -414,6 +419,7 @@ private:
 			m_TileLightDescSet->BindTexture(13, m_DefaultTex, 13);
 			m_TileLightDescSet->BindTexture(14, m_DefaultTex, 14);
 			m_TileLightDescSet->BindTexture(15, m_DefaultTex, 15);
+			m_TileLightDescSet->BindTexture(16, m_DefaultTex, 16);
 		}
 	}
 
@@ -496,12 +502,13 @@ private:
 	RGTextureHandle m_Normal;
 	RGTextureHandle m_MetallicRoughness;
 	RGTextureHandle m_Emissive;
+	RGTextureHandle m_SSAO;
 
 	uint32_t m_Width = 1920;
 	uint32_t m_Height = 1080;
 };
 
-REGISTER_RENDER_PASS(DeferredLightPass, "DeferredLight", "Base", 12, false)
+REGISTER_RENDER_PASS(DeferredLightPass, "DeferredLight", "Base", 13, false)
 
 // ============================================================================
 // DeferredLocalLightPass (active under TS_DEFERRED_LIGHT_MODE_UE_TIERED):
