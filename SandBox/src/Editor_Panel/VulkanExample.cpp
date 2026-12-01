@@ -659,7 +659,9 @@ void VulkanExampleLayer::ExecuteRenderGraph()
 		BuildRenderGraph(width, height);
 	}
 
-	m_GraphFrameData->CameraJitterEnabled = m_TAAOutputAvailable;
+	// Only jitter the camera when displaying TAA-resolved output; pre-TAA debug
+	// previews (GBuffer / Depth / SSAO / GTAO) stay rock-steady for inspection.
+	m_GraphFrameData->CameraJitterEnabled = m_TAAOutputAvailable && (m_ViewportOutput <= 1);
 	m_GraphFrameData->BeginCameraFrame(currentcamera->GetViewFront(),
 		currentcamera->GetProj(), width, height, currentcamera);
 	m_GraphFrameData->BeginModelFrame(*m_Context);

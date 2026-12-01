@@ -84,11 +84,13 @@ mat3 BuildRotatedTBN(vec3 normal, float angle)
 }
 
 // Edge-preserving bilateral weight based on linear depth difference and world/view normal similarity.
+// Quadratic Gaussian depth falloff keeps slopes smooth while rejecting real depth discontinuities.
 float ComputeBilateralWeight(float centerDepth, float sampleDepth, vec3 centerNormal, vec3 sampleNormal,
                              float depthSharpness, float normalPower)
 {
     float relDepthDiff = abs(centerDepth - sampleDepth) / max(centerDepth, 1e-3);
-    float depthWeight = exp(-relDepthDiff * depthSharpness);
+    float d = relDepthDiff * depthSharpness;
+    float depthWeight = exp(-0.5 * d * d);
     float normalWeight = pow(max(dot(centerNormal, sampleNormal), 0.0), normalPower);
     return depthWeight * normalWeight;
 }

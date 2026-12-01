@@ -19,8 +19,8 @@ public:
 		int kernelSize = 32;
 		bool blurEnabled = true;
 		int blurRadius = 4;
-		float blurDepthSharpness = 50.0f;
-		float blurNormalPower = 8.0f;
+		float blurDepthSharpness = 35.0f;
+		float blurNormalPower = 4.0f;
 	};
 
 	static Settings& GetSettings()

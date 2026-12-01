@@ -21,11 +21,11 @@ public:
 		float thinOccluder = 0.0f;
 		float maxScreenRadius = 256.0f;
 		bool multiBounce = true;
-		bool temporalNoise = true;
+		bool temporalNoise = false;
 		bool blurEnabled = true;
-		int blurRadius = 3;
-		float blurDepthSharpness = 60.0f;
-		float blurNormalPower = 8.0f;
+		int blurRadius = 4;
+		float blurDepthSharpness = 35.0f;
+		float blurNormalPower = 4.0f;
 	};
 
 	static Settings& GetSettings()
