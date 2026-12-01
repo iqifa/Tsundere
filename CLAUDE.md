@@ -42,7 +42,7 @@ External libraries are in `.gitignore`. Use `setup_deps.ps1` (or the batch wrapp
 - **Compiled (requires CMake)**: assimp (6.0.5) with `ASSIMP_BUILD_ZLIB=ON` to avoid zlib conflicts
 - **System install**: Vulkan SDK 1.4.357.0 → `C:\VulkanSDK\1.4.357.0` (required even for OpenGL backend)
 
-See `DEPENDENCIES.md` for detailed setup, version constraints, and FAQ. Note: ImGui and EnTT versions are pinned; see **Code Constraints** below.
+See `doc/DEPENDENCIES.md` for detailed setup, version constraints, and FAQ. Note: ImGui and EnTT versions are pinned; see **Code Constraints** below.
 
 ## Code Architecture
 
@@ -115,7 +115,7 @@ Located in `T_Core/src/Pipeline/RenderGraph.h`, `RenderGraphPass.h`.
 
 ## Code Constraints & Version Dependencies
 
-Read `DEPENDENCIES.md` section **"需要配合修改的代码和配置"** before upgrading any library.
+Read `doc/DEPENDENCIES.md` section **"需要配合修改的代码和配置"** before upgrading any library.
 
 ### Pinned Versions (Breaking Changes on Upgrade)
 

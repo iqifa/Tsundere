@@ -16,6 +16,7 @@ public:
 		RHITexture2D* shadow = nullptr;
 		RHITexture2D* opaqueColor = nullptr;
 		RHITexture2D* opaqueDepth = nullptr;
+		RHITexture2D* ao = nullptr;
 	};
 
 	explicit ForwardMeshRenderer(bool gbuffer = false) : m_GBuffer(gbuffer)
@@ -53,7 +54,9 @@ public:
 		};
 		if (m_PipelineDesc.renderingSignature.sampleCount != desc.renderingSignature.sampleCount ||
 			m_PipelineDesc.renderingSignature.colorFormats != desc.renderingSignature.colorFormats ||
-			m_PipelineDesc.renderingSignature.depthFormat != desc.renderingSignature.depthFormat)
+			m_PipelineDesc.renderingSignature.depthFormat != desc.renderingSignature.depthFormat ||
+			m_PipelineDesc.depthWrite != desc.depthWrite ||
+			m_PipelineDesc.depthOp != desc.depthOp)
 		{
 			m_ShaderStates.clear();
 			m_RejectedShaders.clear();
@@ -363,6 +366,8 @@ private:
 				texture = textures.opaqueColor;
 			else if (image.Name == "u_OpaqueDepth")
 				texture = textures.opaqueDepth;
+			else if (image.Name == "u_AO")
+				texture = textures.ao;
 			Ref<RHITexture2D> materialTexture = mat->GetTexture(image.Name);
 			if (image.Name == "u_BaseColorMap" || image.Name == "texture_diffuse1")
 				materialTexture = mat->GetBaseColorTexture();

@@ -45,6 +45,16 @@ RGTextureHandle RenderGraph::ImportTexture(RHITexture2D* texture, const RDGTextu
     return handle;
 }
 
+void RenderGraph::AliasTexture(std::string_view name, RGTextureHandle handle)
+{
+    if (handle.id == InvalidResourceId || handle.id >= resources_.size() || handle.generation != generation_)
+    {
+        Error_Core("RenderGraph: cannot alias invalid or stale texture '{}'", name);
+        return;
+    }
+    namedTextures_[std::string(name)] = handle;
+}
+
 void RenderGraph::ExportTexture(RGTextureHandle handle)
 {
     if (handle.id >= resources_.size() || handle.generation != generation_)

@@ -82,9 +82,20 @@ public:
 
 		m_SceneColor = builder.CreateTexture("SceneColor", colorDesc);
 		m_Velocity = builder.CreateTexture("Velocity", velocityDesc);
-		m_Depth = builder.CreateTexture("Depth", depthDesc);
 		m_Normal = builder.CreateTexture("Normal", normalDesc);
 		m_MetallicRoughness = builder.CreateTexture("MetallicRoughness", velocityDesc);
+
+		const RGTextureHandle prepassDepth = builder.ReadTexture("DepthPrepass.Depth", RGAccess::DepthRead);
+		const bool usePreZ = prepassDepth.id != InvalidResourceId;
+		if (usePreZ)
+		{
+			m_Depth = prepassDepth;
+			builder.AliasTexture("Depth", m_Depth);
+		}
+		else
+		{
+			m_Depth = builder.CreateTexture("Depth", depthDesc);
+		}
 
 		builder.SetColorOutput(0, m_Normal, RGLoadOp::Clear, { 0.0f,0.0f,0.0f,1.0f });
 		builder.SetColorOutput(1, m_SceneColor, RGLoadOp::Clear, { 1.0f,0.0f,0.0f,1.0f });
@@ -93,8 +104,20 @@ public:
 		m_Emissive = builder.CreateTexture("Emissive", normalDesc);
 		builder.SetColorOutput(4, m_Emissive, RGLoadOp::Clear, { 0,0,0,0 });
 		builder.Export(m_Emissive);
-		builder.SetDepthOutput(m_Depth, RGLoadOp::Clear, 1.0f);
+		if (usePreZ)
+			builder.SetDepthOutput(m_Depth, RGLoadOp::Load, 1.0f, false);
+		else
+			builder.SetDepthOutput(m_Depth, RGLoadOp::Clear, 1.0f);
 		builder.SetStencilOps(RGLoadOp::Clear, 0);
+
+		if (usePreZ != m_UsingPreZ)
+		{
+			m_UsingPreZ = usePreZ;
+			m_CubePipeline.reset();
+			m_ScenePipeline.reset();
+		}
+		m_CubePipelineDesc.depthWrite = !m_UsingPreZ;
+		m_CubePipelineDesc.depthOp = m_UsingPreZ ? CompareOp::LessEqual : CompareOp::Less;
 
 		builder.Export(m_SceneColor);
 		builder.Export(m_Normal);
@@ -160,7 +183,7 @@ public:
 
 		// 2. ������Ⱦ״̬
 		cmd.SetDepthTest(true);
-		cmd.SetDepthFunc(CompareOp::Less);
+		cmd.SetDepthFunc(m_UsingPreZ ? CompareOp::LessEqual : CompareOp::Less);
 
 		// 3. ��ȡ�������
 		const auto& frameCamera = m_FrameData->Camera;
@@ -304,6 +327,7 @@ private:
 
 	uint32_t m_Width = 1920;
 	uint32_t m_Height = 1080;
+	bool m_UsingPreZ = false;
 
 	Ref<RHIBuffer> m_CubeVB;
 	Ref<RHIBuffer> m_CubeIB;

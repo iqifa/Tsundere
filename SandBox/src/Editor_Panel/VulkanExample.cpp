@@ -1,6 +1,7 @@
 #include"VulkanExample.h"
 #include "SkyboxSettings.h"
 #include<Core/Application.h>
+#include<Pipeline/Passes/DepthPrepass.h>
 #include<Pipeline/Passes/GbufferPass.h>
 #include<Pipeline/Passes/SSAOPass.h>
 #include<Pipeline/Passes/GTAOPass.h>
@@ -367,7 +368,16 @@ void VulkanExampleLayer::DrawViewportPreviewControls()
 		};
 
 		field("Output");
-		changed |= ImGui::Combo("##Output", &m_ViewportOutput, PreviewLabels, IM_ARRAYSIZE(PreviewLabels));
+		const int prevOutput = m_ViewportOutput;
+		if (ImGui::Combo("##Output", &m_ViewportOutput, PreviewLabels, IM_ARRAYSIZE(PreviewLabels)))
+		{
+			changed = true;
+			const auto isSingleChannel = [](int output) { return output == 7 || output == 8 || output == 9; };
+			if (isSingleChannel(m_ViewportOutput) && !isSingleChannel(prevOutput))
+				m_ViewportChannel = 2; // R channel as grayscale
+			else if (!isSingleChannel(m_ViewportOutput) && isSingleChannel(prevOutput) && m_ViewportChannel == 2)
+				m_ViewportChannel = 0; // RGB
+		}
 		field("Format");
 		changed |= ImGui::Combo("##Format", &m_ViewportFormat, PreviewFormats, IM_ARRAYSIZE(PreviewFormats));
 		if (m_ViewportFormat <= 1)
@@ -494,8 +504,10 @@ void VulkanExampleLayer::OnImGuiRender()
 	DrawPostProcessPanel();
 	if (m_PassManager.IsPassEnabled("PathTrace"))
 		DrawPathTracingPanel();
-	if (m_PassManager.IsPassEnabled("Gbuffer") &&
-		m_PassManager.IsPassEnabled("DeferredLight"))
+	const bool aoHasInputs = (m_PassManager.IsPassEnabled("Gbuffer") &&
+		m_PassManager.IsPassEnabled("DeferredLight")) ||
+		m_PassManager.IsPassEnabled("DepthPrepass");
+	if (aoHasInputs)
 	{
 		if (m_PassManager.IsPassEnabled("SSAO"))
 			DrawSSAOPanel();
@@ -803,8 +815,13 @@ void VulkanExampleLayer::BuildRenderGraph(uint32_t width, uint32_t height)
 	{
 		const std::string_view name = pass->GetName();
 		if ((deferred && name == "Geometry") ||
-			(!deferred && (name == "Gbuffer" || name == "SSAO" || name == "GTAO" || name == "DeferredLight")))
+			(!deferred && (name == "Gbuffer" || name == "DeferredLight")))
 			continue;
+		if (auto prepass = std::dynamic_pointer_cast<DepthPrepass>(pass))
+		{
+			prepass->SetDeferredMode(deferred);
+			prepass->SetSampleCount(deferred ? 1 : (m_GeometryMSAAEnabled ? 4 : 1));
+		}
 		if (auto geometry = std::dynamic_pointer_cast<GeometryPass>(pass))
 			geometry->SetSampleCount(m_GeometryMSAAEnabled ? 4 : 1);
 		if (name == "Transparent") {

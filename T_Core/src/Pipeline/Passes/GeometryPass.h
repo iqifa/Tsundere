@@ -19,8 +19,11 @@ public:
 
 	void Setup(RenderGraphBuilder& builder) override
 	{
-		// 1. 读取可选的 ShadowMap（如果不存在，返回 invalid handle）
+		// 1. 读取可选的 ShadowMap 和 AO（如果不存在，返回 invalid handle）
 		m_ShadowMap = builder.ReadTexture("ShadowMap.Depth", RGAccess::ReadSRV);
+		m_AO = builder.ReadTexture("GTAO.AO", RGAccess::ReadSRV);
+		if (m_AO.id == InvalidResourceId)
+			m_AO = builder.ReadTexture("SSAO.AO", RGAccess::ReadSRV);
 
 		// 2. 创建输出资源（自动命名为 "Geometry.SceneColor" 等）
 		RDGTextureDesc colorDesc;
@@ -42,7 +45,25 @@ public:
 
 		m_SceneColor = builder.CreateTexture("SceneColor", colorDesc);
 		m_Velocity = builder.CreateTexture("Velocity", velocityDesc);
-		m_Depth = builder.CreateTexture("Depth", depthDesc);
+
+		// Reuse DepthPrepass depth for Early-Z (Pre-Z) when available.
+		const RGTextureHandle prepassDepth = builder.ReadTexture("DepthPrepass.Depth", RGAccess::DepthRead);
+		const RGTextureHandle prepassDepthMS = m_SampleCount > 1
+			? builder.ReadTexture("DepthPrepass.DepthMS", RGAccess::DepthRead)
+			: RGTextureHandle{};
+		const bool usePreZ = m_SampleCount > 1
+			? (prepassDepth.id != InvalidResourceId && prepassDepthMS.id != InvalidResourceId)
+			: (prepassDepth.id != InvalidResourceId);
+
+		if (usePreZ)
+		{
+			m_Depth = prepassDepth;
+			builder.AliasTexture("Depth", m_Depth);
+		}
+		else
+		{
+			m_Depth = builder.CreateTexture("Depth", depthDesc);
+		}
 
 		// 3. 声明渲染目标（内部会注册 Write 依赖）
 		// MSAA 时渲染到多重采样附件，pass 结束时 resolve 到上面的单采样纹理，下游 pass 不受影响。
@@ -55,28 +76,45 @@ public:
 			RDGTextureDesc velocityMSDesc = colorMSDesc;
 			velocityMSDesc.format = Format::RG16F;
 
-			RDGTextureDesc depthMSDesc = depthDesc;
-			depthMSDesc.sampleCount = m_SampleCount;
-			depthMSDesc.usage = TextureUsage::DepthStencil;
-
 			RGTextureHandle sceneColorMS = builder.CreateTexture("SceneColorMS", colorMSDesc);
 			RGTextureHandle velocityMS = builder.CreateTexture("VelocityMS", velocityMSDesc);
-			RGTextureHandle depthMS = builder.CreateTexture("DepthMS", depthMSDesc);
 
 			builder.SetColorOutput(0, sceneColorMS, RGLoadOp::Clear, { 0.0f, 0.0f, 0.0f, 0.0f });
 			builder.SetColorOutput(1, velocityMS, RGLoadOp::Clear, { 0.0f, 0.0f, 0.0f, 0.0f });
-			builder.SetDepthOutput(depthMS, RGLoadOp::Clear, 1.0f);
-
 			builder.SetColorResolve(0, m_SceneColor);
 			builder.SetColorResolve(1, m_Velocity);
-			builder.SetDepthResolve(m_Depth);
+
+			if (usePreZ)
+			{
+				builder.SetDepthOutput(prepassDepthMS, RGLoadOp::Load, 1.0f, true);
+			}
+			else
+			{
+				RDGTextureDesc depthMSDesc = depthDesc;
+				depthMSDesc.sampleCount = m_SampleCount;
+				depthMSDesc.usage = TextureUsage::DepthStencil;
+				RGTextureHandle depthMS = builder.CreateTexture("DepthMS", depthMSDesc);
+				builder.SetDepthOutput(depthMS, RGLoadOp::Clear, 1.0f);
+				builder.SetDepthResolve(m_Depth);
+			}
 		}
 		else
 		{
 			builder.SetColorOutput(0, m_SceneColor, RGLoadOp::Clear, { 0.0f, 0.0f, 0.0f, 0.0f });
 			builder.SetColorOutput(1, m_Velocity, RGLoadOp::Clear, { 0.0f, 0.0f, 0.0f, 0.0f });
-			builder.SetDepthOutput(m_Depth, RGLoadOp::Clear, 1.0f);
+			if (usePreZ)
+				builder.SetDepthOutput(m_Depth, RGLoadOp::Load, 1.0f, true);
+			else
+				builder.SetDepthOutput(m_Depth, RGLoadOp::Clear, 1.0f);
 		}
+
+		if (usePreZ != m_UsingPreZ)
+		{
+			m_UsingPreZ = usePreZ;
+			m_CubePipeline.reset();
+		}
+		m_CubePipelineDesc.depthWrite = !m_UsingPreZ;
+		m_CubePipelineDesc.depthOp = m_UsingPreZ ? CompareOp::LessEqual : CompareOp::Less;
 
 		// 这些资源会在图执行结束后被 ExampleLayer 读取并显示。
 		builder.Export(m_SceneColor);
@@ -85,7 +123,7 @@ public:
 		// Derive the pipeline rendering signature after declaring all outputs.
 		if (!m_CubePipeline)
 		{
-			BindGeometryDescriptors(nullptr);
+			BindGeometryDescriptors(nullptr, nullptr);
 			m_CubePipelineDesc.descriptorSets = { m_GeometryDescriptorSet };
 			m_CubePipeline = builder.CreatePipeline(
 				m_LitShader, m_CubeVertexLayout, &m_CubePipelineDesc);
@@ -108,10 +146,12 @@ public:
 		auto& cmd = context.GetCmd();
 		RHITexture2D* shadow = m_ShadowMap.id != InvalidResourceId
 			? context.GetTexture(m_ShadowMap) : nullptr;
+		RHITexture2D* ao = m_AO.id != InvalidResourceId
+			? context.GetTexture(m_AO) : nullptr;
 		cmd.SetDepthTest(true);
-		cmd.SetDepthFunc(CompareOp::Less);
+		cmd.SetDepthFunc(m_UsingPreZ ? CompareOp::LessEqual : CompareOp::Less);
 		m_MeshRenderer.UploadFrame(*m_Scene, *m_FrameData, shadow);
-		const ForwardMeshRenderer::Textures textures{ shadow };
+		const ForwardMeshRenderer::Textures textures{ shadow, nullptr, nullptr, ao };
 		const bool hadReadyMesh = ForwardMeshRenderer::VisitReadyMeshes(*m_Scene, *m_FrameData,
 			[&](const Ref<RHIMesh>& mesh, const Ref<Engine::Material>& material,
 				const glm::mat4& model, const glm::mat4& previous)
@@ -121,7 +161,7 @@ public:
 					m_MeshRenderer.Draw(cmd, *mesh, material, model, previous, textures);
 			});
 		if (!hadReadyMesh && m_CubePipeline && m_Scene->m_Registry.view<Component::MeshRender>().empty())
-			DrawFallbackCube(cmd, shadow);
+			DrawFallbackCube(cmd, shadow, ao);
 	}
 
 	void SetViewportSize(uint32_t width, uint32_t height) override
@@ -141,7 +181,7 @@ public:
 	uint32_t GetSampleCount() const { return m_SampleCount; }
 
 private:
-	void BindGeometryDescriptors(RHITexture2D* shadowTex)
+	void BindGeometryDescriptors(RHITexture2D* shadowTex, RHITexture2D* aoTex)
 	{
 		m_GeometryDescriptorSet->Reset();
 		m_MeshRenderer.BindFrameDescriptors(*m_GeometryDescriptorSet);
@@ -153,6 +193,11 @@ private:
 			m_GeometryDescriptorSet->BindTexture(13, shadowTex, 13);
 		else
 			m_GeometryDescriptorSet->BindTexture(13, m_MeshRenderer.DefaultTexture(), 13);
+
+		if (aoTex)
+			m_GeometryDescriptorSet->BindTexture(16, aoTex, 16);
+		else
+			m_GeometryDescriptorSet->BindTexture(16, m_MeshRenderer.DefaultTexture(), 16);
 	}
 
 	void InitFallbackGeometry()
@@ -233,14 +278,14 @@ private:
 		m_CubePipelineDesc = pipeDesc;
 	}
 
-	void DrawFallbackCube(RHICommandBuffer& cmd, RHITexture2D* shadowTex)
+	void DrawFallbackCube(RHICommandBuffer& cmd, RHITexture2D* shadowTex, RHITexture2D* aoTex)
 	{
 		m_LitShader->Bind();
 		m_MeshRenderer.DefaultTexture()->Bind(10);
 		m_MeshRenderer.DefaultTexture()->Bind(11);
 		m_MeshRenderer.DefaultTexture()->Bind(12);
 
-		BindGeometryDescriptors(shadowTex);
+		BindGeometryDescriptors(shadowTex, aoTex);
 		m_GeometryDescriptorSet->Apply(0);
 
 		cmd.BindPipeline(m_CubePipeline);
@@ -270,12 +315,14 @@ private:
 	VertexLayout m_CubeVertexLayout;
 	PipelineDesc m_CubePipelineDesc;
 	RGTextureHandle m_ShadowMap;
+	RGTextureHandle m_AO;
 	RGTextureHandle m_SceneColor;
 	RGTextureHandle m_Velocity;
 	RGTextureHandle m_Depth;
 	uint32_t m_Width = 1920;
 	uint32_t m_Height = 1080;
 	uint32_t m_SampleCount = 4;
+	bool m_UsingPreZ = false;
 };
 
-REGISTER_RENDER_PASS(GeometryPass, "Geometry", "Base", 10, true)
+REGISTER_RENDER_PASS(GeometryPass, "Geometry", "Base", 14, true)

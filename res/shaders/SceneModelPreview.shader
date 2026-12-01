@@ -24,6 +24,7 @@ layout(location = 1) out vec3 v_Normal;
 layout(location = 2) out vec4 v_CurrentClipPos;
 layout(location = 3) out vec4 v_PreviousClipPos;
 layout(location = 4) out vec3 v_WorldPos;
+invariant gl_Position;
 
 void main()
 {
@@ -78,10 +79,14 @@ layout(std140, binding = 3) uniform MaterialParams
     vec4 u_BaseColor;
 };
 
+layout(binding = 16) uniform sampler2D u_AO;
+
 void main()
 {
+    ivec2 aoCoord = clamp(ivec2(gl_FragCoord.xy), ivec2(0), textureSize(u_AO, 0) - 1);
+    float ao = texelFetch(u_AO, aoCoord, 0).r;
     Surface surf = MakePBRSurface(v_WorldPos,v_Normal,viewPos.xyz-v_WorldPos,u_BaseColor.rgb,0.0);
-    vec3 color = EvaluateAmbient(surf,lightColor.rgb*ambientStrength);
+    vec3 color = EvaluateAmbient(surf,lightColor.rgb*ambientStrength) * ao;
     for (int i=0;i<localLights.length();++i)
         color += PBREvaluateLight(localLights[i],surf,0.5);
     FragColor = vec4(color, 1.0);

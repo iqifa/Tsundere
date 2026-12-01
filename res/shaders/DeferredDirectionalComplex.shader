@@ -51,6 +51,10 @@ void main()
     if (depth >= 1.0)
         discard;
 
+    vec3 rawNormal = texelFetch(u_GBufferNormal, pixel, 0).xyz;
+    if (dot(rawNormal, rawNormal) < 1e-6)
+        discard;
+
     vec3 worldPos = GBufferWorldPosition(v_TexCoord, depth, u_InvViewProjNoTrans);
     GBufferSurface g = ReadGBuffer(pixel);
     if (g.shadingModel == TS_UNLIT)

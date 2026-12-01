@@ -16,11 +16,13 @@
 - **自动着色器管线**:GLSL → shaderc → SPIR-V → SPIRV-Cross 反射(GL 后端还会转回 GLSL 430),运行时编译,改完 `.glsl` 重启即生效
 - **ImGui 编辑器**: docking 布局、组件检查器、RenderPass 管理面板(运行时开关 Pass)
 
+详细架构设计见 [RDG 与整体架构全览](doc/RDG_Architecture_Overview.md)。
+
 参考项目:[The Cherno](https://www.youtube.com/@TheCherno)、[LearnOpenGL](https://learnopengl-cn.github.io/)
 
 ## 快速开始
 
-前置要求(详见 [DEPENDENCIES.md](DEPENDENCIES.md)):
+前置要求(详见 [doc/DEPENDENCIES.md](doc/DEPENDENCIES.md)):
 
 | 项目 | 要求 |
 | ---- | ---- |
@@ -106,12 +108,12 @@ Pass 只依赖 `RenderGraphBuilder` + `RHICommandBuffer`,完全不感知具体�
 | Vulkan SDK | 1.4.357.0(推荐,自动探测) | 两个后端都需要(shaderc / SPIRV-Cross 编着色器) |
 
 版本、放置位置、手动构建方法、升级注意事项(ImGui/EnTT 有不兼容版本)全部见
-[DEPENDENCIES.md](DEPENDENCIES.md)。
+[doc/DEPENDENCIES.md](doc/DEPENDENCIES.md)。
 
 ## 常见问题
 
 **启动报 `0xc000007b`**:bin/ 里混进了 x86 的 dll或缺 dll。确认 `glew32.dll`、`assimp-*-mtd.dll`
-等是 x64,并重新编译一次(post-build 会重新拷 dll)。更多排查见 [DEPENDENCIES.md](DEPENDENCIES.md) 常见问题表。
+等是 x64,并重新编译一次(post-build 会重新拷 dll)。更多排查见 [doc/DEPENDENCIES.md](doc/DEPENDENCIES.md) 常见问题表。
 
 **着色器报错**:着色器在启动时编译(GLSL → SPIR-V),看控制台的 shaderc 输出定位 `.glsl` 行号;
 没有着色器缓存,每次启动都会重编。

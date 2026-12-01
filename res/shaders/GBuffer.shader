@@ -28,6 +28,7 @@ layout(location = 2) out vec3 v_Tangent;
 layout(location = 3) out vec3 v_Bitangent;
 layout(location = 4) out vec4 v_CurrentClipPos;
 layout(location = 5) out vec4 v_PreviousClipPos;
+invariant gl_Position;
 
 void main()
 {

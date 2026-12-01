@@ -110,6 +110,13 @@ RGBufferHandle RenderGraphBuilder::ImportBuffer(RHIBuffer* buffer, const RDGBuff
     return handle;
 }
 
+void RenderGraphBuilder::AliasTexture(const std::string& name, RGTextureHandle handle)
+{
+    std::string fullName = m_PassName + "." + name;
+    m_Graph.AliasTexture(fullName, handle);
+    m_LocalTextures[name] = handle;
+}
+
 void RenderGraphBuilder::SetColorOutput(
     uint32_t slot,
     RGTextureHandle texture,

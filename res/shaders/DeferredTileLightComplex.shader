@@ -39,6 +39,10 @@ void main()
     if (depth >= 1.0)
         return;
 
+    vec3 rawNormal = texelFetch(u_GBufferNormal, pixel, 0).xyz;
+    if (dot(rawNormal, rawNormal) < 1e-6)
+        return;
+
     GBufferSurface g = ReadGBuffer(pixel);
     if (g.shadingModel == TS_UNLIT)
     {

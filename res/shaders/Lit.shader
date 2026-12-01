@@ -29,6 +29,7 @@ layout(location = 3) out vec3 v_Tangent;
 layout(location = 4) out vec3 v_Bitangent;
 layout(location = 5) out vec4 v_CurrentClipPos;
 layout(location = 6) out vec4 v_PreviousClipPos;
+invariant gl_Position;
 
 void main()
 {
@@ -81,6 +82,7 @@ layout(binding = 10) uniform sampler2D texture_diffuse1;
 layout(binding = 11) uniform sampler2D texture_specular1;
 layout(binding = 12) uniform sampler2D texture_normal1;
 layout(binding = 13) uniform sampler2D u_ShadowMap;
+layout(binding = 16) uniform sampler2D u_AO;
 
 const float shininess = 32.0;
 
@@ -218,7 +220,9 @@ void main()
     vec3 diffuseColor = texture(texture_diffuse1, v_TexCoords).rgb;
     vec3 specularColor = texture(texture_specular1, v_TexCoords).rgb;
 
-    vec3 ambient = ambientStrength * lightColor.xyz * diffuseColor;
+    ivec2 aoCoord = clamp(ivec2(gl_FragCoord.xy), ivec2(0), textureSize(u_AO, 0) - 1);
+    float ao = texelFetch(u_AO, aoCoord, 0).r;
+    vec3 ambient = ambientStrength * lightColor.xyz * diffuseColor * ao;
     float diff = max(dot(normal, lightDirection), 0.0);
     diff=diff*0.5+0.5;
     vec3 diffuse = diff * lightColor.xyz * diffuseColor;

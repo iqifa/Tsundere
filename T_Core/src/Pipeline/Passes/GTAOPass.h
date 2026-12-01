@@ -82,8 +82,13 @@ public:
 
 	void Setup(RenderGraphBuilder& builder) override
 	{
-		m_Normal = builder.ReadTexture("Gbuffer.Normal");
-		m_Depth = builder.ReadTexture("Gbuffer.Depth");
+		m_Normal = builder.ReadTexture("DepthPrepass.Normal");
+		m_Depth = builder.ReadTexture("DepthPrepass.Depth");
+		if (m_Normal.id == InvalidResourceId || m_Depth.id == InvalidResourceId)
+		{
+			m_Normal = builder.ReadTexture("Gbuffer.Normal");
+			m_Depth = builder.ReadTexture("Gbuffer.Depth");
+		}
 		m_RawAO = {};
 		m_BlurTemp = {};
 		m_AOOutput = {};

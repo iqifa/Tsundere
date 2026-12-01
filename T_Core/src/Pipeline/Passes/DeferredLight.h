@@ -961,6 +961,9 @@ public:
 			builder.ReadTexture("Gbuffer.Velocity", RGAccess::CopySrc),
 			builder.ReadTexture("Gbuffer.Depth", RGAccess::CopySrc) };
 		m_Shadow = builder.ReadTexture("ShadowMap.Depth");
+		m_AO = builder.ReadTexture("GTAO.AO");
+		if (m_AO.id == InvalidResourceId)
+			m_AO = builder.ReadTexture("SSAO.AO");
 
 		RDGTextureDesc desc;
 		desc.width = m_Width;
@@ -993,6 +996,7 @@ public:
 		pipe.cullMode = CullMode::Back;
 		pipe.depthTest = true;
 		pipe.depthWrite = true;
+		pipe.depthOp = CompareOp::LessEqual;
 		pipe.pushConstantSize = sizeof(DrawPushConstants);
 		pipe.renderingSignature.colorFormats = { Format::RGBA16F, Format::RG16F };
 		pipe.renderingSignature.depthFormat = Format::D24_UNORM_S8_UINT;
@@ -1008,11 +1012,14 @@ public:
 	void Execute(RenderGraphContext& context) override
 	{
 		const ForwardMeshRenderer::Textures textures{
-			m_Shadow.id != InvalidResourceId ? context.GetTexture(m_Shadow) : nullptr };
+			m_Shadow.id != InvalidResourceId ? context.GetTexture(m_Shadow) : nullptr,
+			nullptr,
+			nullptr,
+			m_AO.id != InvalidResourceId ? context.GetTexture(m_AO) : nullptr };
 		m_Renderer.UploadFrame(*m_Scene, *m_FrameData, textures.shadow);
 		auto& cmd = context.GetCmd();
 		cmd.SetDepthTest(true);
-		cmd.SetDepthFunc(CompareOp::Less);
+		cmd.SetDepthFunc(CompareOp::LessEqual);
 		ForwardMeshRenderer::VisitReadyMeshes(*m_Scene, *m_FrameData,
 			[&](const Ref<RHIMesh>& mesh, const Ref<Engine::Material>& material,
 				const glm::mat4& model, const glm::mat4& previous)
@@ -1029,5 +1036,6 @@ private:
 	ForwardMeshRenderer m_Renderer;
 	std::array<RGTextureHandle, 3> m_Inputs{}, m_Outputs{};
 	RGTextureHandle m_Shadow;
+	RGTextureHandle m_AO;
 	uint32_t m_Width = 0, m_Height = 0;
 };

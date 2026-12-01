@@ -71,6 +71,7 @@ public:
 	// 导入 Pass 外部管理的资源（例如 TAA 的 History）。
 	RGTextureHandle ImportTexture(RHITexture2D* texture, const RDGTextureDesc& desc, const std::string& name);
 	RGBufferHandle ImportBuffer(RHIBuffer* buffer, const RDGBufferDesc& desc, const std::string& name);
+	void AliasTexture(const std::string& name, RGTextureHandle handle);
 
 	// ========================================
 	// 声明渲染目标

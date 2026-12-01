@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
     Fetch / build every third-party dependency of Tsundere and put it where premake expects it.
-    See DEPENDENCIES.md for the full explanation.
+    See doc/DEPENDENCIES.md for the full explanation.
 
 .EXAMPLE
     # vender sources + GLEW + GLFW, reuse an assimp you already built with CMake
@@ -73,7 +73,7 @@ if ($CleanCache) {
 }
 
 # ---------------------------------------------------------------------------
-# Pinned versions. Read DEPENDENCIES.md before bumping any of these.
+# Pinned versions. Read doc/DEPENDENCIES.md before bumping any of these.
 # ---------------------------------------------------------------------------
 $V = @{
     ImGui     = '1.92.3-docking'   # >= 1.92.4 breaks ImGUIRenderVulkan.cpp (RenderPass moved to PipelineInfoMain)
@@ -396,7 +396,7 @@ foreach ($k in $required.Keys) {
     else { Write-Host ("    [MISS] {0}  ({1})" -f $k, $path) -ForegroundColor Red; $missing++ }
 }
 if ($missing -gt 0) {
-    Write-Host "`n$missing item(s) missing, see DEPENDENCIES.md." -ForegroundColor Red
+    Write-Host "`n$missing item(s) missing, see doc/DEPENDENCIES.md." -ForegroundColor Red
     exit 1
 }
 Write-Host @"

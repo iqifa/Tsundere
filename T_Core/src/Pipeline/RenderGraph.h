@@ -264,6 +264,7 @@ public:
 		const RDGTextureDesc& desc,
 		std::string_view name);
 
+	void AliasTexture(std::string_view name, RGTextureHandle handle);
 	void ExportTexture(RGTextureHandle handle);
 
 	RGBufferHandle CreateBuffer(

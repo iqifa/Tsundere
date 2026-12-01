@@ -45,14 +45,15 @@ void main()
     if (pixel.x < u_ViewportSize.x && pixel.y < u_ViewportSize.y)
     {
         float depth = texelFetch(u_Depth, ivec2(pixel), 0).r;
-        if (depth >= 1.0)
+        vec4 normalData = texelFetch(u_GBufferNormal, ivec2(pixel), 0);
+        if (depth >= 1.0 || dot(normalData.xyz, normalData.xyz) < 1e-6)
         {
-            // Initialize sky background to transparent black once here.
+            // Sky background or ForwardOpaque pixel (drawn after DeferredLight): clear once here.
             imageStore(u_LightOutput, ivec2(pixel), vec4(0.0));
         }
         else
         {
-            int shadingModel = int(round(texelFetch(u_GBufferNormal, ivec2(pixel), 0).w));
+            int shadingModel = int(round(normalData.w));
             int complexity   = int(round(texelFetch(u_GBufferEmissive, ivec2(pixel), 0).a));
             if (shadingModel == TS_UNLIT)
             {
