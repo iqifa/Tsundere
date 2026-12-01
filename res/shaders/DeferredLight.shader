@@ -61,8 +61,10 @@ void main()
     }
 
     Surface surf = MakePBRSurface(worldPos, g.normal, u_ViewPos.xyz - worldPos, g.baseColor, g.metallic);
-    float ssao = texture(u_SSAO, v_TexCoord).r;
-    vec3 result = g.emissive + EvaluateAmbient(surf, u_Ambient.rgb) * (g.ao * ssao);
+    float screenAO = texture(u_SSAO, v_TexCoord).r;
+    float combinedAO = g.ao * screenAO;
+    vec3 aoFactor = u_Ambient.w > 0.5 ? GTAOMultiBounce(combinedAO, g.baseColor) : vec3(combinedAO);
+    vec3 result = g.emissive + EvaluateAmbient(surf, u_Ambient.rgb) * aoFactor;
     int count = min(int(u_LightCounts + 0.5), lights.length());
     for (int i = 0; i < count; ++i)
     {

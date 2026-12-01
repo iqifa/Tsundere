@@ -3,6 +3,7 @@
 #include<Core/Application.h>
 #include<Pipeline/Passes/GbufferPass.h>
 #include<Pipeline/Passes/SSAOPass.h>
+#include<Pipeline/Passes/GTAOPass.h>
 #include<Pipeline/Passes/DeferredLight.h>
 #include <string_view>
 #include <Pipeline/Passes/TAAPass.h>
@@ -21,7 +22,7 @@
 namespace
 {
     constexpr const char* PreviewLabels[] = {"Final color", "Scene color (before post)", "World normal + model",
-        "Base color + AO", "Metallic / roughness", "Velocity", "Emissive", "Depth", "SSAO"};
+        "Base color + AO", "Metallic / roughness", "Velocity", "Emissive", "Depth", "SSAO", "GTAO"};
     constexpr const char* PreviewFormats[] = {"RGBA8 UNORM", "R8 UNORM", "R16F", "RG16F", "RGBA16F", "RGBA32F"};
     constexpr Format PreviewFormatValues[] = {Format::RGBA8_UNORM, Format::R8_UNORM, Format::R16F,
         Format::RG16F, Format::RGBA16F, Format::RGBA32F};
@@ -270,6 +271,12 @@ void VulkanExampleLayer::DrawSSAOPanel()
     ImGui::SetNextWindowSize(ImVec2(360, 290), ImGuiCond_FirstUseEver);
     if (ImGui::Begin("Ambient Occlusion (SSAO)"))
     {
+        if (m_PassManager.IsPassEnabled("GTAO"))
+        {
+            ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f),
+                "GTAO is active and overrides SSAO in DeferredLight.");
+            ImGui::Separator();
+        }
         auto& s = SSAOPass::GetSettings();
         ImGui::SliderFloat("Radius", &s.radius, 0.05f, 3.0f, "%.3f");
         ImGui::SliderFloat("Bias", &s.bias, 0.0f, 0.2f, "%.4f");
@@ -289,6 +296,42 @@ void VulkanExampleLayer::DrawSSAOPanel()
         ImGui::Separator();
         if (ImGui::Button("Reset SSAO"))
             s = SSAOPass::Settings{};
+    }
+    ImGui::End();
+}
+
+void VulkanExampleLayer::DrawGTAOPanel()
+{
+    ImGui::SetNextWindowSize(ImVec2(380, 400), ImGuiCond_FirstUseEver);
+    if (ImGui::Begin("Ambient Occlusion (GTAO)"))
+    {
+        auto& s = GTAOPass::GetSettings();
+        ImGui::SliderFloat("Radius", &s.radius, 0.05f, 5.0f, "%.3f");
+        ImGui::SliderFloat("Bias", &s.bias, 0.0f, 0.1f, "%.4f");
+        ImGui::SliderFloat("Intensity", &s.intensity, 0.0f, 3.0f, "%.2f");
+        ImGui::SliderFloat("Power", &s.power, 0.25f, 4.0f, "%.2f");
+        ImGui::SliderInt("Slices", &s.sliceCount, 1, 8);
+        ImGui::SliderInt("Steps / Direction", &s.stepsPerDir, 1, 16);
+        ImGui::SliderFloat("Falloff Start", &s.falloffStart, 0.0f, 0.95f, "%.2f");
+        ImGui::SliderFloat("Distribution Power", &s.distributionPower, 1.0f, 3.0f, "%.2f");
+        ImGui::SliderFloat("Thin Occluder", &s.thinOccluder, 0.0f, 0.5f, "%.2f");
+        ImGui::SliderFloat("Max Screen Radius (px)", &s.maxScreenRadius, 16.0f, 512.0f, "%.0f");
+        ImGui::Checkbox("Multi-Bounce", &s.multiBounce);
+        ImGui::SameLine();
+        ImGui::Checkbox("Temporal Noise (TAA)", &s.temporalNoise);
+
+        ImGui::Separator();
+        ImGui::Checkbox("Bilateral Blur", &s.blurEnabled);
+        if (s.blurEnabled)
+        {
+            ImGui::SliderInt("Blur Radius", &s.blurRadius, 1, 6);
+            ImGui::SliderFloat("Depth Sharpness", &s.blurDepthSharpness, 1.0f, 200.0f, "%.1f");
+            ImGui::SliderFloat("Normal Power", &s.blurNormalPower, 0.5f, 32.0f, "%.1f");
+        }
+
+        ImGui::Separator();
+        if (ImGui::Button("Reset GTAO"))
+            s = GTAOPass::Settings{};
     }
     ImGui::End();
 }
@@ -452,9 +495,13 @@ void VulkanExampleLayer::OnImGuiRender()
 	if (m_PassManager.IsPassEnabled("PathTrace"))
 		DrawPathTracingPanel();
 	if (m_PassManager.IsPassEnabled("Gbuffer") &&
-		m_PassManager.IsPassEnabled("DeferredLight") &&
-		m_PassManager.IsPassEnabled("SSAO"))
-		DrawSSAOPanel();
+		m_PassManager.IsPassEnabled("DeferredLight"))
+	{
+		if (m_PassManager.IsPassEnabled("SSAO"))
+			DrawSSAOPanel();
+		if (m_PassManager.IsPassEnabled("GTAO"))
+			DrawGTAOPanel();
+	}
 
 	DrawSkyboxSettings();
 
@@ -756,7 +803,7 @@ void VulkanExampleLayer::BuildRenderGraph(uint32_t width, uint32_t height)
 	{
 		const std::string_view name = pass->GetName();
 		if ((deferred && name == "Geometry") ||
-			(!deferred && (name == "Gbuffer" || name == "SSAO" || name == "DeferredLight")))
+			(!deferred && (name == "Gbuffer" || name == "SSAO" || name == "GTAO" || name == "DeferredLight")))
 			continue;
 		if (auto geometry = std::dynamic_pointer_cast<GeometryPass>(pass))
 			geometry->SetSampleCount(m_GeometryMSAAEnabled ? 4 : 1);
@@ -799,7 +846,7 @@ void VulkanExampleLayer::BuildRenderGraph(uint32_t width, uint32_t height)
     const char* previewSources[] = {"", pathTracing ? "PathTrace.SceneColor" : "Skybox.SceneColor",
         "Gbuffer.Normal", "Gbuffer.SceneColor", "Gbuffer.MetallicRoughness",
         deferred ? "ForwardOpaque.Velocity" : "Geometry.Velocity", "Gbuffer.Emissive",
-        deferred ? "ForwardOpaque.Depth" : "Geometry.Depth", "SSAO.AO"};
+        deferred ? "ForwardOpaque.Depth" : "Geometry.Depth", "SSAO.AO", "GTAO.AO"};
     m_ViewportRequestedSource = previewSources[m_ViewportOutput];
     {
         RenderGraph::Scope viewportScope(m_RenderGraph, "Viewport", false);

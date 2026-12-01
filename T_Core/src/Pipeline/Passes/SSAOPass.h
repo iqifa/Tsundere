@@ -309,4 +309,4 @@ private:
 	uint32_t m_FrameIndex = 0;
 };
 
-REGISTER_RENDER_PASS(SSAOPass, "SSAO", "Lighting", 12, true)
+REGISTER_RENDER_PASS(SSAOPass, "SSAO", "Lighting", 12, false)

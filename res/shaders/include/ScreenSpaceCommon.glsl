@@ -4,8 +4,9 @@
 // Shared screen-space reconstruction, projection, noise, basis, and bilateral
 // filtering utilities reusable across SSAO, GTAO, SSR, TAA, and deferred passes.
 
-const float TS_SS_PI     = 3.14159265359;
-const float TS_SS_TWO_PI = 6.28318530718;
+const float TS_SS_PI      = 3.14159265359;
+const float TS_SS_HALF_PI = 1.57079632679;
+const float TS_SS_TWO_PI  = 6.28318530718;
 
 // Converts hardware depth buffer value [0, 1] to clip-space Z.
 float DeviceDepthToClipZ(float deviceDepth)
@@ -90,6 +91,17 @@ float ComputeBilateralWeight(float centerDepth, float sampleDepth, vec3 centerNo
     float depthWeight = exp(-relDepthDiff * depthSharpness);
     float normalWeight = pow(max(dot(centerNormal, sampleNormal), 0.0), normalPower);
     return depthWeight * normalWeight;
+}
+
+// Jimenez et al. (SIGGRAPH 2016) multi-bounce ambient occlusion approximation.
+// Approximates multi-bounce indirect radiance on colored/bright surfaces from scalar visibility.
+vec3 GTAOMultiBounce(float visibility, vec3 albedo)
+{
+    vec3 a =  2.0404 * albedo - 0.3324;
+    vec3 b = -4.7951 * albedo + 0.6417;
+    vec3 c =  2.7552 * albedo + 0.6903;
+    vec3 mb = ((visibility * a + b) * visibility + c) * visibility;
+    return clamp(max(vec3(visibility), mb), vec3(0.0), vec3(1.0));
 }
 
 #endif // TS_SCREEN_SPACE_COMMON_GLSL

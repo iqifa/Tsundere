@@ -93,7 +93,10 @@ public:
 		m_Emissive = builder.ReadTexture("Gbuffer.Emissive");
 		m_Normal = builder.ReadTexture("Gbuffer.Normal");
 		m_MetallicRoughness = builder.ReadTexture("Gbuffer.MetallicRoughness");
-		m_SSAO = builder.ReadTexture("SSAO.AO");
+		m_AO = builder.ReadTexture("GTAO.AO");
+		m_UsingGTAO = (m_AO.id != InvalidResourceId);
+		if (!m_UsingGTAO)
+			m_AO = builder.ReadTexture("SSAO.AO");
 
 		RDGTextureDesc colorDesc;
 		colorDesc.width = m_Width;
@@ -166,7 +169,8 @@ public:
 		dlduo.Near = currentcamera->getNear();
 		dlduo.Far = currentcamera->getFar();
 		dlduo.LightCount = static_cast<float>(lights.size());
-		dlduo.Ambient = glm::vec4(ambient, 0.0f);
+		const bool useMultiBounce = m_UsingGTAO && m_FrameData->AOMultiBounceEnabled;
+		dlduo.Ambient = glm::vec4(ambient, useMultiBounce ? 1.0f : 0.0f);
 		m_DeferredLightingUBO->Upload(&dlduo, sizeof(dlduo));
 
 		RHITexture2D* normalTex = context.GetTexture(m_Normal);
@@ -175,7 +179,7 @@ public:
 		RHITexture2D* depthTex = context.GetTexture(m_Dep_Stencil);
 		RHITexture2D* emissiveTex = context.GetTexture(m_Emissive);
 		RHITexture2D* velocityTex = context.GetTexture(m_Velocity);
-		RHITexture2D* ssaoTex = m_SSAO.id != InvalidResourceId ? context.GetTexture(m_SSAO) : nullptr;
+		RHITexture2D* ssaoTex = m_AO.id != InvalidResourceId ? context.GetTexture(m_AO) : nullptr;
 
 #if TS_DEFERRED_LIGHT_MODE == TS_DEFERRED_LIGHT_MODE_UBER || TS_DEFERRED_DIRECTIONAL_FULLSCREEN_COMPLEX
 		cmd.SetDepthTest(false);
@@ -502,7 +506,8 @@ private:
 	RGTextureHandle m_Normal;
 	RGTextureHandle m_MetallicRoughness;
 	RGTextureHandle m_Emissive;
-	RGTextureHandle m_SSAO;
+	RGTextureHandle m_AO;
+	bool m_UsingGTAO = false;
 
 	uint32_t m_Width = 1920;
 	uint32_t m_Height = 1080;
