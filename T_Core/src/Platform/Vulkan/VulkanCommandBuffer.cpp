@@ -2,6 +2,7 @@
 #include "Platform/Vulkan/VulkanFramebuffer.h"
 #include "Platform/Vulkan/VulkanBuffer.h"
 #include "Platform/Vulkan/VulkanTexture2D.h"
+#include "Platform/Vulkan/VulkanTextureCube.h"
 #include "Platform/Vulkan/VulkanPipeline.h"
 #include "Platform/Vulkan/VulkanDescriptorSet.h"
 #include "Platform/RHI/RHIVulkanContext.h"
@@ -132,6 +133,51 @@ namespace
             1,
             &barrier);
         texture.SetLayout(newLayout);
+    }
+
+    void TransitionCubeMap(
+        VkCommandBuffer command,
+        VulkanTextureCube& cubemap,
+        VkImageLayout newLayout)
+    {
+        const VkImageLayout oldLayout = cubemap.GetLayout();
+        if (oldLayout == newLayout)
+            return;
+
+        VkPipelineStageFlags sourceStage = 0;
+        VkPipelineStageFlags destinationStage = 0;
+        VkAccessFlags sourceAccess = 0;
+        VkAccessFlags destinationAccess = 0;
+        GetLayoutAccess(oldLayout, sourceStage, sourceAccess);
+        GetLayoutAccess(newLayout, destinationStage, destinationAccess);
+
+        VkImageMemoryBarrier barrier{};
+        barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        barrier.srcAccessMask = sourceAccess;
+        barrier.dstAccessMask = destinationAccess;
+        barrier.oldLayout = oldLayout;
+        barrier.newLayout = newLayout;
+        barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.image = cubemap.GetImage();
+        barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        barrier.subresourceRange.baseMipLevel = 0;
+        barrier.subresourceRange.levelCount = cubemap.GetMipLevels();
+        barrier.subresourceRange.baseArrayLayer = 0;
+        barrier.subresourceRange.layerCount = 6;
+
+        vkCmdPipelineBarrier(
+            command,
+            sourceStage,
+            destinationStage,
+            0,
+            0,
+            nullptr,
+            0,
+            nullptr,
+            1,
+            &barrier);
+        cubemap.SetLayout(newLayout);
     }
 }
 
@@ -544,6 +590,32 @@ void VulkanCommandBuffer::PrepareTextureForStorage(RHITexture2D* texture)
     // transition carries the barrier against the previous use (e.g. last
     // frame's sampling by the viewport pass) and preserves contents.
     TransitionImage(command, *vulkanTexture, VK_IMAGE_LAYOUT_GENERAL);
+}
+
+void VulkanCommandBuffer::PrepareCubeMapForSampling(RHITextureCube* cubemap)
+{
+    auto* vulkanCube = dynamic_cast<VulkanTextureCube*>(cubemap);
+    VkCommandBuffer command = Cmd();
+    if (!vulkanCube || command == VK_NULL_HANDLE || m_RenderingActive)
+    {
+        Error_Core("VulkanCommandBuffer: cannot prepare invalid cubemap for sampling");
+        return;
+    }
+
+    TransitionCubeMap(command, *vulkanCube, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+}
+
+void VulkanCommandBuffer::PrepareCubeMapForStorage(RHITextureCube* cubemap)
+{
+    auto* vulkanCube = dynamic_cast<VulkanTextureCube*>(cubemap);
+    VkCommandBuffer command = Cmd();
+    if (!vulkanCube || command == VK_NULL_HANDLE || m_RenderingActive)
+    {
+        Error_Core("VulkanCommandBuffer: cannot prepare invalid cubemap for storage access");
+        return;
+    }
+
+    TransitionCubeMap(command, *vulkanCube, VK_IMAGE_LAYOUT_GENERAL);
 }
 
 void VulkanCommandBuffer::BindTexture2D(uint32_t, uintptr_t) {}

@@ -38,6 +38,14 @@ void GLDescriptorSet::BindStorageTexture(uint32_t binding, RHITexture2D* texture
         m_StorageTextures.push_back({ texture, unit, access });
 }
 
+void GLDescriptorSet::BindStorageCubeMap(uint32_t binding, RHITextureCube* cubemap, ImageAccess access,
+                                         uint32_t unit, uint32_t mipLevel)
+{
+    (void)binding;
+    if (cubemap)
+        m_StorageCubemaps.push_back({ cubemap, unit, access, mipLevel });
+}
+
 void GLDescriptorSet::BindUniformBuffer(uint32_t binding, Ref<RHIBuffer> buffer, uint32_t dynamicRange)
 {
     if (buffer)
@@ -88,6 +96,12 @@ void GLDescriptorSet::Apply(uint32_t slot, const uint32_t* dynamicOffsets, uint3
             st.texture->BindAsImage(st.unit, st.access);
     }
 
+    for (auto& sc : m_StorageCubemaps)
+    {
+        if (sc.cubemap)
+            sc.cubemap->BindAsImage(sc.unit, sc.access, sc.mipLevel);
+    }
+
     // Bind buffers (uniform / storage)
     uint32_t dynamicOffsetIndex = 0;
     for (auto& bb : m_Buffers)
@@ -136,5 +150,6 @@ void GLDescriptorSet::Reset()
     m_Cubemaps.clear();
     m_StorageImages.clear();
     m_StorageTextures.clear();
+    m_StorageCubemaps.clear();
     m_Buffers.clear();
 }

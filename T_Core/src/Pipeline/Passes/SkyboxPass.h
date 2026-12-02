@@ -1,4 +1,5 @@
 #pragma once
+#include "Pipeline/IBL/IBLBaker.h"
 #include "Pipeline/Passes/OpaqueSceneInputs.h"
 #include "Pipeline/Passes/PassCommon.h"
 
@@ -35,7 +36,7 @@ public:
         if (!currentcamera || !currentcamera->skybox) return;
         m_Sky = currentcamera->skybox->m_Cmp;
         m_Shader = RHIShader::Create("res/shaders/SkyboxComposite.shader");
-        m_Uniform = RHIBuffer::Create({sizeof(glm::mat4),BufferUsage::Uniform,true,nullptr});
+        m_Uniform = RHIBuffer::Create({sizeof(SkyCameraUBO),BufferUsage::Uniform,true,nullptr});
         m_Set = RHIDescriptorSet::Create();
         m_Set->BindUniformBuffer(0,m_Uniform);
         m_Set->BindTexture(10,static_cast<RHITexture2D*>(nullptr),10);
@@ -50,6 +51,11 @@ public:
     }
     void BeforeRender(RenderGraphContext& context) override
     {
+        if (m_Sky && m_Frame && m_Frame->IBL.BakeIfNeeded(context.GetCmd(), m_Sky) &&
+            currentcamera && currentcamera->skybox)
+        {
+            currentcamera->skybox->m_IBLMaps = m_Frame->IBL.GetMaps();
+        }
         if (m_Output.id != InvalidResourceId)
             context.GetCmd().CopyTexture(context.GetTexture(m_Input),context.GetTexture(m_Output));
     }
@@ -59,12 +65,35 @@ public:
         // The camera's stable projection and rotation only: no jitter or parallax.
         const auto projection = m_Frame->Camera.ViewProj * glm::inverse(m_Frame->Camera.View);
         const auto inverse = glm::inverse(projection * glm::mat4(glm::mat3(m_Frame->Camera.View)));
-        m_Uniform->Upload(&inverse,sizeof(inverse));
+
+        Ref<RHITextureCube> displayCube = m_Sky;
+        float lod = 0.0f;
+        float isLinear = 0.0f;
+        if (m_Frame && m_Frame->IBL.IsBaked())
+        {
+            const auto& maps = m_Frame->IBL.GetMaps();
+            if (m_Frame->SkyboxPreviewMode == 1 && maps.prefilteredMap)
+            {
+                displayCube = maps.prefilteredMap;
+                const float maxLod = static_cast<float>(maps.prefilteredMipLevels > 0 ? maps.prefilteredMipLevels - 1 : 0);
+                lod = std::clamp(m_Frame->SkyboxPreviewLod, 0.0f, maxLod);
+                isLinear = 1.0f;
+            }
+            else if (m_Frame->SkyboxPreviewMode == 2 && maps.irradianceMap)
+            {
+                displayCube = maps.irradianceMap;
+                lod = 0.0f;
+                isLinear = 1.0f;
+            }
+        }
+
+        const SkyCameraUBO ubo{ inverse, glm::vec4(lod, isLinear, 0.0f, 0.0f) };
+        m_Uniform->Upload(&ubo, sizeof(ubo));
         m_Set->Reset();
         m_Set->BindUniformBuffer(0,m_Uniform);
         m_Set->BindTexture(10,context.GetTexture(m_Input),10);
         m_Set->BindTexture(11,context.GetTexture(m_Depth),11);
-        m_Set->BindCubeMap(12,m_Sky,12);
+        m_Set->BindCubeMap(12,displayCube,12);
         m_Set->Apply(0);
         auto& cmd = context.GetCmd();
         cmd.BindPipeline(m_Pipeline);
@@ -72,6 +101,11 @@ public:
         cmd.Draw(3);
     }
 private:
+    struct SkyCameraUBO
+    {
+        glm::mat4 inverseSkyViewProj;
+        glm::vec4 previewParams;
+    };
     Ref<RGFrameData> m_Frame;
     RGTextureHandle m_Input, m_Depth, m_Output;
     Ref<RHITextureCube> m_Sky;

@@ -141,6 +141,17 @@ public:
 		m_MeshRenderer.ConfigurePipeline(std::move(desc));
 	}
 
+	void BeforeRender(RenderGraphContext& context) override
+	{
+		auto& cmd = context.GetCmd();
+		m_MeshRenderer.PrepareDefaultCube(cmd);
+		if (currentcamera && currentcamera->skybox && currentcamera->skybox->m_Cmp && m_FrameData)
+		{
+			if (m_FrameData->IBL.BakeIfNeeded(cmd, currentcamera->skybox->m_Cmp))
+				currentcamera->skybox->m_IBLMaps = m_FrameData->IBL.GetMaps();
+		}
+	}
+
 	void Execute(RenderGraphContext& context) override
 	{
 		auto& cmd = context.GetCmd();
@@ -151,7 +162,14 @@ public:
 		cmd.SetDepthTest(true);
 		cmd.SetDepthFunc(m_UsingPreZ ? CompareOp::LessEqual : CompareOp::Less);
 		m_MeshRenderer.UploadFrame(*m_Scene, *m_FrameData, shadow);
-		const ForwardMeshRenderer::Textures textures{ shadow, nullptr, nullptr, ao };
+		ForwardMeshRenderer::Textures textures{ shadow, nullptr, nullptr, ao };
+		if (m_FrameData && m_FrameData->IBLEnabled && m_FrameData->IBL.IsBaked())
+		{
+			const auto& maps = m_FrameData->IBL.GetMaps();
+			textures.iblPrefilter = maps.prefilteredMap;
+			textures.iblIrradiance = maps.irradianceMap;
+			textures.iblBrdfLUT = maps.brdfLUT.get();
+		}
 		const bool hadReadyMesh = ForwardMeshRenderer::VisitReadyMeshes(*m_Scene, *m_FrameData,
 			[&](const Ref<RHIMesh>& mesh, const Ref<Engine::Material>& material,
 				const glm::mat4& model, const glm::mat4& previous)

@@ -23,6 +23,9 @@ layout(location = 0) out vec4 o_Color;
 
 layout(binding = 13) uniform sampler2D u_Depth;
 layout(binding = 16) uniform sampler2D u_SSAO;
+layout(binding = 17) uniform samplerCube u_IBLPrefilter;
+layout(binding = 18) uniform samplerCube u_IBLIrradiance;
+layout(binding = 19) uniform sampler2D u_IBLBrdfLUT;
 
 layout(std140, binding = 0) uniform PerPass_DeferredLighting
 {
@@ -35,6 +38,7 @@ layout(std140, binding = 0) uniform PerPass_DeferredLighting
     float u_Far;
     float u_LightCounts;
     vec4  u_Ambient;
+    vec4  u_IBLParams;
 };
 
 layout(std430, binding = 1) readonly buffer LightBuffer
@@ -67,7 +71,10 @@ void main()
     float screenAO = texture(u_SSAO, v_TexCoord).r;
     float combinedAO = g.ao * screenAO;
     vec3 aoFactor = u_Ambient.w > 0.5 ? GTAOMultiBounce(combinedAO, g.baseColor) : vec3(combinedAO);
-    vec3 result = g.emissive + EvaluateAmbient(surf, u_Ambient.rgb) * aoFactor;
+    vec3 indirect = u_IBLParams.x > 0.0
+        ? EvaluateIBL(surf, g.roughness, u_IBLPrefilter, u_IBLIrradiance, u_IBLBrdfLUT, u_IBLParams, aoFactor, combinedAO)
+        : EvaluateAmbient(surf, u_Ambient.rgb) * aoFactor;
+    vec3 result = g.emissive + indirect;
     int count = min(int(u_LightCounts + 0.5), lights.length());
     for (int i = 0; i < count; ++i)
     {

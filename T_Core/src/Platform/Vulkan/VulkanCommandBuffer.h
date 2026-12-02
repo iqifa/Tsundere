@@ -46,6 +46,8 @@ public:
     void CopyTexture(RHITexture2D* src, RHITexture2D* dst) override;
     void PrepareTextureForSampling(RHITexture2D* texture) override;
     void PrepareTextureForStorage(RHITexture2D* texture) override;
+    void PrepareCubeMapForSampling(RHITextureCube* cubemap) override;
+    void PrepareCubeMapForStorage(RHITextureCube* cubemap) override;
     void BindTexture2D(uint32_t slot, uintptr_t nativeID) override;
     void BindTextureCube(uint32_t slot, uintptr_t nativeID) override;
     void BlitDepth(Ref<RHIFramebuffer> src, Ref<RHIFramebuffer> dst) override;

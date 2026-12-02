@@ -18,7 +18,12 @@ layout(location=0) out vec4 color;
 layout(binding=10) uniform sampler2D sceneColor;
 layout(binding=11) uniform sampler2D sceneDepth;
 layout(binding=12) uniform samplerCube sky;
-layout(std140,binding=0) uniform SkyCamera { mat4 inverseSkyViewProj; };
+layout(std140,binding=0) uniform SkyCamera
+{
+    mat4 inverseSkyViewProj;
+    // x: mip lod, y: >0.5 means cubemap is already linear HDR (prefilter / irradiance)
+    vec4 previewParams;
+};
 void main() {
     ivec2 pixel = clamp(ivec2(gl_FragCoord.xy), ivec2(0), textureSize(sceneColor,0)-1);
     vec4 surface = texelFetch(sceneColor,pixel,0);
@@ -31,5 +36,8 @@ void main() {
         return;
     }
     vec4 direction = inverseSkyViewProj * vec4(uv * 2.0 - 1.0,1,1);
-    color = vec4(surface.rgb + (1.0-coverage) * SampleSkyboxLinear(sky,direction.xyz),1);
+    vec3 skyRadiance = previewParams.y > 0.5
+        ? textureLod(sky, direction.xyz, previewParams.x).rgb
+        : SampleSkyboxLinear(sky, direction.xyz);
+    color = vec4(surface.rgb + (1.0-coverage) * skyRadiance,1);
 }

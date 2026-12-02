@@ -156,6 +156,24 @@ void VulkanDescriptorSet::BindStorageTexture(
     m_Bindings[binding] = std::move(value);
 }
 
+void VulkanDescriptorSet::BindStorageCubeMap(
+    uint32_t binding,
+    RHITextureCube* cubemap,
+    ImageAccess access,
+    uint32_t unit,
+    uint32_t mipLevel)
+{
+    (void)unit;
+    if (!AcceptBinding(binding, ResourceType::StorageCubeMap))
+        return;
+    Binding value;
+    value.type = ResourceType::StorageCubeMap;
+    value.storageCubemap = cubemap;
+    value.imageAccess = access;
+    value.mipLevel = mipLevel;
+    m_Bindings[binding] = std::move(value);
+}
+
 void VulkanDescriptorSet::BindAccelerationStructure(
     uint32_t binding,
     Ref<RHIRayTracingScene> scene)
@@ -220,6 +238,7 @@ VkDescriptorType VulkanDescriptorSet::ToDescriptorType(ResourceType type, bool i
         return VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     case ResourceType::StorageImage:
     case ResourceType::StorageTexture:
+    case ResourceType::StorageCubeMap:
         return VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
     case ResourceType::AccelerationStructure:
         return VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
@@ -451,6 +470,21 @@ void VulkanDescriptorSet::Apply(uint32_t slot, const uint32_t* dynamicOffsets, u
                            "(call PrepareTextureForStorage / declare WriteUAV)", binding);
 
             imageInfos.push_back({ VK_NULL_HANDLE, texture->GetImageView(), VK_IMAGE_LAYOUT_GENERAL });
+            write.pImageInfo = &imageInfos.back();
+        }
+        else if (value.type == ResourceType::StorageCubeMap)
+        {
+            auto* cubemap = value.storageCubemap
+                ? dynamic_cast<VulkanTextureCube*>(value.storageCubemap)
+                : nullptr;
+            const VkImageView storageView = cubemap ? cubemap->GetStorageImageView(value.mipLevel) : VK_NULL_HANDLE;
+            if (!cubemap || storageView == VK_NULL_HANDLE)
+                continue;
+            if (cubemap->GetLayout() != VK_IMAGE_LAYOUT_GENERAL)
+                Error_Core("VulkanDescriptorSet: storage cubemap at binding {} is not in GENERAL layout "
+                           "(call PrepareCubeMapForStorage)", binding);
+
+            imageInfos.push_back({ VK_NULL_HANDLE, storageView, VK_IMAGE_LAYOUT_GENERAL });
             write.pImageInfo = &imageInfos.back();
         }
         else if (value.type == ResourceType::AccelerationStructure)

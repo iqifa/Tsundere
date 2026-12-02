@@ -772,6 +772,120 @@ void VulkanExampleLayer::DrawSkyboxSettings()
 			if (!m_SkyboxStatus.empty())
 				ImGui::TextWrapped("%s", m_SkyboxStatus.c_str());
 			ImGui::TextWrapped("Create reference cubemaps using Assets > Import Cubemap.");
+
+			if (m_GraphFrameData)
+			{
+				ImGui::Separator();
+				ImGui::TextUnformatted("IBL Prefilter Preview");
+				const bool iblBaked = m_GraphFrameData->IBL.IsBaked();
+				const auto& iblMaps = m_GraphFrameData->IBL.GetMaps();
+				if (iblBaked)
+				{
+					ImGui::TextDisabled("Baked: Prefilter %ux%u (%u mips), Irradiance %ux%u, BRDF LUT %ux%u",
+						iblMaps.prefilteredMap->GetSize(), iblMaps.prefilteredMap->GetSize(), iblMaps.prefilteredMipLevels,
+						iblMaps.irradianceMap->GetSize(), iblMaps.irradianceMap->GetSize(),
+						iblMaps.brdfLUT->GetWidth(), iblMaps.brdfLUT->GetHeight());
+				}
+				else
+				{
+					ImGui::TextDisabled("IBL maps not baked yet (select a skybox cubemap).");
+				}
+
+				const char* previewModes[] = { "Original Skybox", "Prefiltered EnvMap", "Irradiance Map" };
+				ImGui::Combo("Background", &m_GraphFrameData->SkyboxPreviewMode, previewModes, IM_ARRAYSIZE(previewModes));
+				if (m_GraphFrameData->SkyboxPreviewMode == 1)
+				{
+					const float maxLod = iblBaked && iblMaps.prefilteredMipLevels > 0
+						? static_cast<float>(iblMaps.prefilteredMipLevels - 1u)
+						: 4.0f;
+					ImGui::SliderFloat("Prefilter Mip LOD", &m_GraphFrameData->SkyboxPreviewLod, 0.0f, maxLod, "%.2f");
+				}
+
+				ImGui::Checkbox("Enable IBL Lighting", &m_GraphFrameData->IBLEnabled);
+				if (m_GraphFrameData->IBLEnabled)
+				{
+					ImGui::SliderFloat("IBL Intensity", &m_GraphFrameData->IBLIntensity, 0.0f, 3.0f, "%.2f");
+					ImGui::SliderFloat("Diffuse Weight", &m_GraphFrameData->IBLDiffuseWeight, 0.0f, 2.0f, "%.2f");
+					ImGui::SliderFloat("Specular Weight", &m_GraphFrameData->IBLSpecularWeight, 0.0f, 2.0f, "%.2f");
+				}
+
+				const auto clearDemoSpheres = [&]()
+				{
+					if (!m_Context)
+						return;
+					std::vector<entt::entity> toDestroy;
+					for (auto [e, tag] : m_Context->m_Registry.view<Component::Tag>().each())
+					{
+						if (tag.tag.rfind("IBL_Demo_Sphere_", 0) == 0)
+							toDestroy.push_back(e);
+					}
+					for (entt::entity e : toDestroy)
+						m_Context->m_Registry.destroy(e);
+					if (!toDestroy.empty())
+						++m_Context->Revision;
+				};
+
+				if (ImGui::Button("Spawn IBL Sphere Grid (5x5)"))
+				{
+					clearDemoSpheres();
+					std::filesystem::path spherePath;
+					try
+					{
+						spherePath = SkyboxSettings::ConfigPath().parent_path().parent_path() / "Assets" / "Models" / "IBL_Sphere.obj";
+					}
+					catch (...)
+					{
+						spherePath = "Assets/Models/IBL_Sphere.obj";
+					}
+					if (!std::filesystem::exists(spherePath))
+					{
+						Warn_Core("[IBL Demo]: sphere asset not found at {}", spherePath.string());
+					}
+					else if (m_Context)
+					{
+						const std::string modelPathStr = spherePath.string();
+						My_map::GetModel(modelPathStr);
+						Ref<RHIShader> sphereShader = RHIShader::Create("res/shaders/MaterialTest.shader");
+
+						constexpr int rows = 5;
+						constexpr int cols = 5;
+						constexpr float spacing = 2.2f;
+						for (int r = 0; r < rows; ++r)
+						{
+							const float metallic = static_cast<float>(r) / static_cast<float>(rows - 1);
+							for (int c = 0; c < cols; ++c)
+							{
+								const float roughness = 0.05f + 0.95f * (static_cast<float>(c) / static_cast<float>(cols - 1));
+								const std::string name = "IBL_Demo_Sphere_M" + std::to_string(r) + "_R" + std::to_string(c);
+								Entity entity = m_Context->CreateEntity(name);
+								auto& tr = entity.GetComponent<Component::Transform>();
+								tr.Position = glm::vec3(
+									(static_cast<float>(c) - 0.5f * static_cast<float>(cols - 1)) * spacing,
+									(static_cast<float>(r) - 0.5f * static_cast<float>(rows - 1)) * spacing,
+									0.0f);
+								tr.Scale = glm::vec3(1.0f);
+
+								auto mat = CreateRef<Engine::Material>(name + "_Mat", sphereShader);
+								mat->SetVec4("u_BaseColor", glm::vec4(0.95f, 0.95f, 0.95f, 1.0f));
+								mat->SetFloat("u_Metallic", metallic);
+								mat->SetFloat("u_Roughness", roughness);
+								mat->SetFloat("u_EmissiveStrength", 0.0f);
+								mat->SetVec2("u_Tiling", glm::vec2(1.0f, 1.0f));
+
+								auto& mr = entity.AddComponent<Component::MeshRender>();
+								mr.ModelPath = modelPathStr;
+								mr.materials.push_back(mat);
+							}
+						}
+						m_GraphFrameData->IBLEnabled = true;
+						++m_Context->Revision;
+						Info_Core("[IBL Demo]: spawned 5x5 PBR sphere grid (Metallic 0..1 x Roughness 0.05..1)");
+					}
+				}
+				ImGui::SameLine();
+				if (ImGui::Button("Clear Demo Spheres"))
+					clearDemoSpheres();
+			}
 		}
 		else
 			ImGui::TextUnformatted("No active camera.");

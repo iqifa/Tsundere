@@ -17,6 +17,7 @@ layout(std140, binding = 0) uniform PerPass_DeferredLighting
     float u_Far;
     float u_LightCounts;
     vec4  u_Ambient;
+    vec4  u_IBLParams;
 };
 
 layout(std430, binding = 1) readonly buffer LightBuffer { Light lights[]; };
@@ -24,6 +25,9 @@ layout(std430, binding = 3) readonly buffer ComplexTileList { uint complexTiles[
 layout(rgba16f, binding = 5) writeonly uniform image2D u_LightOutput;
 layout(binding = 13) uniform sampler2D u_Depth;
 layout(binding = 16) uniform sampler2D u_SSAO;
+layout(binding = 17) uniform samplerCube u_IBLPrefilter;
+layout(binding = 18) uniform samplerCube u_IBLIrradiance;
+layout(binding = 19) uniform sampler2D u_IBLBrdfLUT;
 
 // UE-style Complex Tile Shader: dispatched only on 8x8 tiles containing at least
 // one Complex pixel (ClearCoat / Subsurface).
@@ -57,7 +61,10 @@ void main()
     float screenAO = texture(u_SSAO, uv).r;
     float combinedAO = g.ao * screenAO;
     vec3 aoFactor = u_Ambient.w > 0.5 ? GTAOMultiBounce(combinedAO, g.baseColor) : vec3(combinedAO);
-    vec3 result = g.emissive + EvaluateAmbient(surf, u_Ambient.rgb) * aoFactor;
+    vec3 indirect = u_IBLParams.x > 0.0
+        ? EvaluateIBL(surf, g.roughness, u_IBLPrefilter, u_IBLIrradiance, u_IBLBrdfLUT, u_IBLParams, aoFactor, combinedAO)
+        : EvaluateAmbient(surf, u_Ambient.rgb) * aoFactor;
+    vec3 result = g.emissive + indirect;
     int count = min(int(u_LightCounts + 0.5), lights.length());
     for (int i = 0; i < count; ++i)
     {

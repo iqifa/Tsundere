@@ -11,6 +11,7 @@
 #include<Panels/MeshFilePath.h>
 #include<Core/Material.h>
 #include<DDGI/DDGI.h>
+#include<Pipeline/IBL/IBLBaker.h>
 #include<set>
 #include<algorithm>
 #include<Pipeline/RenderGraph.h>
@@ -146,6 +147,17 @@ struct RGFrameData
 	unsigned int ShadowMaskID = 0;
 	unsigned int DDGIIrradianceAtlasID = 0;
 	unsigned int DDGIDepthAtlasID = 0;
+
+	// Persistent IBL prefilter baker (survives RDG rebuilds / viewport resizes).
+	IBLBaker IBL;
+
+	// Skybox / IBL preview & deferred lighting controls.
+	int SkyboxPreviewMode = 0;      // 0 = Original, 1 = Prefiltered, 2 = Irradiance
+	float SkyboxPreviewLod = 0.0f;  // Mip level when SkyboxPreviewMode == 1
+	bool IBLEnabled = false;
+	float IBLIntensity = 1.0f;
+	float IBLDiffuseWeight = 1.0f;
+	float IBLSpecularWeight = 1.0f;
 
 private:
 	const Scene* m_ModelScene = nullptr;

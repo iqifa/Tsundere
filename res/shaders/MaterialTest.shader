@@ -26,6 +26,7 @@ layout(location = 1) out vec3 v_Normal;
 layout(location = 2) out vec3 v_WorldPos;
 layout(location = 3) out vec4 v_CurrentClipPos;
 layout(location = 4) out vec4 v_PreviousClipPos;
+invariant gl_Position;
 
 void main()
 {
@@ -60,16 +61,16 @@ layout(std140, binding = 1) uniform PerFrame_Geometry
     vec4  lightDir;             // vec3 → vec4
     vec4  lightColor;           // vec3 → vec4
     float ambientStrength;
-    float _pad0;
-    float _pad1;
-    float _pad2;
+    float u_IBLIntensity;
+    float u_IBLMaxLod;
+    float u_IBLDiffuseWeight;
     vec4  viewPos;              // vec3 → vec4
     mat4  u_LightViewProj;
     int   hasNormalMap;
     int   u_ShadowMapEnabled;
     vec2  u_ShadowMapSize;
     float u_LightSize;
-    int   _pad3;
+    float u_IBLSpecularWeight;
     int   _pad4;
     int   _pad5;
 };
@@ -92,6 +93,26 @@ layout(std140, binding = 3) uniform MaterialParams
 };
 
 layout(binding = 10) uniform sampler2D u_BaseColorMap;   // Texture2D slot
+layout(binding = 17) uniform samplerCube u_IBLPrefilter;
+layout(binding = 18) uniform samplerCube u_IBLIrradiance;
+layout(binding = 19) uniform sampler2D u_IBLBrdfLUT;
+
+vec3 EvalMaterialIBL(Surface s, float roughness)
+{
+    float NdotV = max(dot(s.N, s.V), 0.001);
+    float r = clamp(roughness, 0.0, 1.0);
+    vec3 R = reflect(-s.V, s.N);
+    vec3 F = s.specularColor + (max(vec3(1.0 - r), s.specularColor) - s.specularColor) * pow(clamp(1.0 - NdotV, 0.0, 1.0), 5.0);
+    vec3 kD = 1.0 - F;
+
+    vec3 irradiance = textureLod(u_IBLIrradiance, s.N, 0.0).rgb;
+    vec3 diffuse = kD * s.diffuseColor * irradiance * u_IBLDiffuseWeight;
+
+    vec3 prefiltered = textureLod(u_IBLPrefilter, R, r * u_IBLMaxLod).rgb;
+    vec2 brdf = textureLod(u_IBLBrdfLUT, vec2(NdotV, r), 0.0).rg;
+    vec3 specular = prefiltered * (F * brdf.x + brdf.y) * u_IBLSpecularWeight;
+    return (diffuse + specular) * u_IBLIntensity;
+}
 
 void main()
 {
@@ -114,7 +135,10 @@ void main()
     }
 
     Surface surf = MakePBRSurface(v_WorldPos,v_Normal,viewPos.xyz-v_WorldPos,baseColor,u_Metallic);
-    vec3 result = EvaluateAmbient(surf,lightColor.rgb*ambientStrength) + max(u_EmissiveColor*u_EmissiveStrength,vec3(0));
+    vec3 indirect = u_IBLIntensity > 0.0
+        ? EvalMaterialIBL(surf, u_Roughness)
+        : EvaluateAmbient(surf, lightColor.rgb * ambientStrength);
+    vec3 result = indirect + max(u_EmissiveColor*u_EmissiveStrength,vec3(0));
     for (int i=0;i<sceneLights.length();++i)
         result += PBREvaluateLight(sceneLights[i],surf,u_Roughness);
     // Opaque output alpha is geometric coverage for post-TAA sky composition.

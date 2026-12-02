@@ -110,6 +110,8 @@ public:
     // Compute 写入（imageStore）之前调用。Vulkan 转到 GENERAL 布局；OpenGL 无需处理。
     // RDG 对声明为 WriteUAV 的纹理自动调用。
     virtual void PrepareTextureForStorage(RHITexture2D* texture) { (void)texture; }
+    virtual void PrepareCubeMapForSampling(RHITextureCube* cubemap) { (void)cubemap; }
+    virtual void PrepareCubeMapForStorage(RHITextureCube* cubemap) { (void)cubemap; }
     virtual void BindTexture2D(uint32_t slot, uintptr_t nativeID) = 0;
     virtual void BindTextureCube(uint32_t slot, uintptr_t nativeID) = 0;
     virtual void BlitDepth(Ref<RHIFramebuffer> src, Ref<RHIFramebuffer> dst) = 0;

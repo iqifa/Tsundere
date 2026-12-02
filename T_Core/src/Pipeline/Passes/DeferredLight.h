@@ -52,6 +52,7 @@ struct DeferredLightDrawUBO
 	float LightCount;
 	float pad;
 	glm::vec4 Ambient;
+	glm::vec4 IBLParams;
 };
 
 struct DeferredGPULight
@@ -77,6 +78,12 @@ public:
 		unsigned char white[4] = { 255, 255, 255, 255 };
 		m_DefaultTex = RHITexture2D::Create({ 1, 1, Format::RGBA8_UNORM, FilterMode::Linear, FilterMode::Linear,
 											  WrapMode::ClampToEdge, WrapMode::ClampToEdge, false, white });
+		TextureCubeDesc defaultCubeDesc;
+		defaultCubeDesc.size = 1;
+		defaultCubeDesc.format = Format::RGBA16F;
+		defaultCubeDesc.mipLevels = 1;
+		defaultCubeDesc.usage = TextureUsage::Sampled | TextureUsage::Storage;
+		m_DefaultCube = RHITextureCube::Create(defaultCubeDesc);
 
 #if TS_DEFERRED_LIGHT_MODE == TS_DEFERRED_LIGHT_MODE_UBER || TS_DEFERRED_DIRECTIONAL_FULLSCREEN_COMPLEX
 		InitFullscreenGraphicsResources();
@@ -128,6 +135,21 @@ public:
 #endif
 	}
 
+	void BeforeRender(RenderGraphContext& context) override
+	{
+		auto& cmd = context.GetCmd();
+		if (m_DefaultCube && !m_DefaultCubePrepared)
+		{
+			cmd.PrepareCubeMapForSampling(m_DefaultCube.get());
+			m_DefaultCubePrepared = true;
+		}
+		if (currentcamera && currentcamera->skybox && currentcamera->skybox->m_Cmp && m_FrameData)
+		{
+			if (m_FrameData->IBL.BakeIfNeeded(cmd, currentcamera->skybox->m_Cmp))
+				currentcamera->skybox->m_IBLMaps = m_FrameData->IBL.GetMaps();
+		}
+	}
+
 	void Execute(RenderGraphContext& context) override
 	{
 		auto& cmd = context.GetCmd();
@@ -171,7 +193,22 @@ public:
 		dlduo.LightCount = static_cast<float>(lights.size());
 		const bool useMultiBounce = m_UsingGTAO && m_FrameData->AOMultiBounceEnabled;
 		dlduo.Ambient = glm::vec4(ambient, useMultiBounce ? 1.0f : 0.0f);
+
+		const bool iblReady = m_FrameData && m_FrameData->IBLEnabled && m_FrameData->IBL.IsBaked();
+		const auto& iblMaps = m_FrameData->IBL.GetMaps();
+		const float maxPrefilterLod = iblReady && iblMaps.prefilteredMipLevels > 0
+			? static_cast<float>(iblMaps.prefilteredMipLevels - 1u)
+			: 0.0f;
+		dlduo.IBLParams = glm::vec4(
+			iblReady ? m_FrameData->IBLIntensity : 0.0f,
+			maxPrefilterLod,
+			m_FrameData ? m_FrameData->IBLDiffuseWeight : 1.0f,
+			m_FrameData ? m_FrameData->IBLSpecularWeight : 1.0f);
 		m_DeferredLightingUBO->Upload(&dlduo, sizeof(dlduo));
+
+		Ref<RHITextureCube> prefilterCube = iblReady ? iblMaps.prefilteredMap : m_DefaultCube;
+		Ref<RHITextureCube> irradianceCube = iblReady ? iblMaps.irradianceMap : m_DefaultCube;
+		RHITexture2D* brdfLutTex = iblReady ? iblMaps.brdfLUT.get() : m_DefaultTex.get();
 
 		RHITexture2D* normalTex = context.GetTexture(m_Normal);
 		RHITexture2D* albedoTex = context.GetTexture(m_Albedo);
@@ -195,6 +232,9 @@ public:
 		m_DeferredDescriptorSet->BindTexture(14, emissiveTex ? emissiveTex : m_DefaultTex.get(), 14);
 		m_DeferredDescriptorSet->BindTexture(15, velocityTex ? velocityTex : m_DefaultTex.get(), 15);
 		m_DeferredDescriptorSet->BindTexture(16, ssaoTex ? ssaoTex : m_DefaultTex.get(), 16);
+		m_DeferredDescriptorSet->BindCubeMap(17, prefilterCube, 17);
+		m_DeferredDescriptorSet->BindCubeMap(18, irradianceCube, 18);
+		m_DeferredDescriptorSet->BindTexture(19, brdfLutTex, 19);
 		m_DeferredDescriptorSet->Apply(0);
 
 		cmd.BindPipeline(m_DeferredPipeline);
@@ -259,6 +299,9 @@ public:
 		m_TileLightDescSet->BindTexture(14, emissiveTex ? emissiveTex : m_DefaultTex.get(), 14);
 		m_TileLightDescSet->BindTexture(15, velocityTex ? velocityTex : m_DefaultTex.get(), 15);
 		m_TileLightDescSet->BindTexture(16, ssaoTex ? ssaoTex : m_DefaultTex.get(), 16);
+		m_TileLightDescSet->BindCubeMap(17, prefilterCube, 17);
+		m_TileLightDescSet->BindCubeMap(18, irradianceCube, 18);
+		m_TileLightDescSet->BindTexture(19, brdfLutTex, 19);
 		m_TileLightDescSet->Apply(0);
 
 		// Unlit-only tiles (offset 32 bytes)
@@ -342,6 +385,9 @@ private:
 			m_DeferredDescriptorSet->BindTexture(14, m_DefaultTex, 14);
 			m_DeferredDescriptorSet->BindTexture(15, m_DefaultTex, 15);
 			m_DeferredDescriptorSet->BindTexture(16, m_DefaultTex, 16);
+			m_DeferredDescriptorSet->BindCubeMap(17, m_DefaultCube, 17);
+			m_DeferredDescriptorSet->BindCubeMap(18, m_DefaultCube, 18);
+			m_DeferredDescriptorSet->BindTexture(19, m_DefaultTex, 19);
 			m_DeferredDescriptorSet->MarkBindingAsDynamic(0);
 		}
 		else
@@ -424,6 +470,9 @@ private:
 			m_TileLightDescSet->BindTexture(14, m_DefaultTex, 14);
 			m_TileLightDescSet->BindTexture(15, m_DefaultTex, 15);
 			m_TileLightDescSet->BindTexture(16, m_DefaultTex, 16);
+			m_TileLightDescSet->BindCubeMap(17, m_DefaultCube, 17);
+			m_TileLightDescSet->BindCubeMap(18, m_DefaultCube, 18);
+			m_TileLightDescSet->BindTexture(19, m_DefaultTex, 19);
 		}
 	}
 
@@ -508,6 +557,8 @@ private:
 	RGTextureHandle m_Emissive;
 	RGTextureHandle m_AO;
 	bool m_UsingGTAO = false;
+	Ref<RHITextureCube> m_DefaultCube;
+	bool m_DefaultCubePrepared = false;
 
 	uint32_t m_Width = 1920;
 	uint32_t m_Height = 1080;

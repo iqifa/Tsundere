@@ -127,4 +127,32 @@ vec3 EvaluateComplexLight(Light light, GBufferSurface g, Surface s)
     }
 }
 
+vec3 PBRFresnelRoughness(vec3 F0, float cosTheta, float roughness)
+{
+    return F0 + (max(vec3(1.0 - roughness), F0) - F0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
+}
+
+// Split-Sum IBL: diffuse irradiance + GGX prefiltered specular + BRDF integration LUT.
+// iblParams: x = intensity (>0 enables), y = maxPrefilterLod, z = diffuseWeight, w = specularWeight.
+vec3 EvaluateIBL(Surface s, float roughness,
+                 samplerCube prefilteredMap, samplerCube irradianceMap, sampler2D brdfLUT,
+                 vec4 iblParams, vec3 aoFactor, float combinedAO)
+{
+    float NdotV = max(dot(s.N, s.V), 0.001);
+    float r = clamp(roughness, 0.0, 1.0);
+    vec3 R = reflect(-s.V, s.N);
+    vec3 F = PBRFresnelRoughness(s.specularColor, NdotV, r);
+    vec3 kD = 1.0 - F;
+
+    vec3 irradiance = textureLod(irradianceMap, s.N, 0.0).rgb;
+    vec3 diffuse = kD * s.diffuseColor * irradiance * iblParams.z * aoFactor;
+
+    vec3 prefiltered = textureLod(prefilteredMap, R, r * iblParams.y).rgb;
+    vec2 brdf = textureLod(brdfLUT, vec2(NdotV, r), 0.0).rg;
+    float specAO = clamp(pow(NdotV + combinedAO, exp2(-16.0 * r - 1.0)) - 1.0 + combinedAO, 0.0, 1.0);
+    vec3 specular = prefiltered * (F * brdf.x + brdf.y) * iblParams.w * specAO;
+
+    return (diffuse + specular) * iblParams.x;
+}
+
 #endif // TS_DEFERRED_SHADING_GLSL

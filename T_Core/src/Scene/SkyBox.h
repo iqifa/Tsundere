@@ -8,6 +8,7 @@
 #include "Platform/RHI/RHIPipeline.h"
 #include "Platform/RHI/RHIShader.h"
 #include "Platform/RHI/RHITexture.h"
+#include "Pipeline/IBL/IBLBaker.h"
 #include "Pipeline/RenderGraphPass.h"
 #include "HeadLine.h"
 
@@ -28,6 +29,7 @@ struct SkyBox
 
     std::vector<std::string> texpaths;
     Ref<RHITextureCube> m_Cmp;
+    IBLMaps m_IBLMaps;
     Ref<RHIShader> m_Shader;
     Ref<RHIShader> m_ColorOnlyShader;
     Ref<RHIPipeline> m_Pipeline;

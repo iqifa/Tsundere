@@ -70,10 +70,12 @@ struct TextureCubeDesc
 {
     uint32_t size = 0;                              // face width/height
     Format format = Format::RGBA8_UNORM;
-    std::vector<std::string> facePaths;             // 6 paths: +X, -X, +Y, -Y, +Z, -Z
+    std::vector<std::string> facePaths;             // 6 paths: +X, -X, +Y, -Y, +Z, -Z (empty = allocate empty GPU cubemap)
     FilterMode minFilter = FilterMode::Linear;
     FilterMode magFilter = FilterMode::Linear;
     std::string assetPath;                         // .tcubemap UUID manifest, takes precedence
+    uint32_t mipLevels = 1;
+    TextureUsage usage = TextureUsage::Sampled;
 };
 
 class T_API RHITextureCube
@@ -82,6 +84,15 @@ public:
     virtual ~RHITextureCube() = default;
 
     virtual void Bind(uint32_t slot) = 0;
+    virtual void BindAsImage(uint32_t slot, ImageAccess access, uint32_t mipLevel = 0)
+    {
+        (void)slot; (void)access; (void)mipLevel;
+    }
+    virtual void UnbindAsImage(uint32_t slot) { (void)slot; }
+
+    virtual uint32_t GetSize() const { return 0; }
+    virtual uint32_t GetMipLevels() const { return 1; }
+    virtual Format GetFormat() const { return Format::Unknown; }
     virtual uintptr_t GetNativeID() const = 0;
 
     static Ref<RHITextureCube> Create(const TextureCubeDesc& desc);

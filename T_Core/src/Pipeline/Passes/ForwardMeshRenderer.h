@@ -17,6 +17,9 @@ public:
 		RHITexture2D* opaqueColor = nullptr;
 		RHITexture2D* opaqueDepth = nullptr;
 		RHITexture2D* ao = nullptr;
+		Ref<RHITextureCube> iblPrefilter;
+		Ref<RHITextureCube> iblIrradiance;
+		RHITexture2D* iblBrdfLUT = nullptr;
 	};
 
 	explicit ForwardMeshRenderer(bool gbuffer = false) : m_GBuffer(gbuffer)
@@ -38,6 +41,21 @@ public:
 		unsigned char white[4] = { 255, 255, 255, 255 };
 		m_DefaultTex = RHITexture2D::Create({ 1, 1, Format::RGBA8_UNORM, FilterMode::Linear, FilterMode::Linear,
 											 WrapMode::ClampToEdge, WrapMode::ClampToEdge, false, white });
+		TextureCubeDesc defaultCubeDesc;
+		defaultCubeDesc.size = 1;
+		defaultCubeDesc.format = Format::RGBA16F;
+		defaultCubeDesc.mipLevels = 1;
+		defaultCubeDesc.usage = TextureUsage::Sampled | TextureUsage::Storage;
+		m_DefaultCube = RHITextureCube::Create(defaultCubeDesc);
+	}
+
+	void PrepareDefaultCube(RHICommandBuffer& cmd)
+	{
+		if (m_DefaultCube && !m_DefaultCubePrepared)
+		{
+			cmd.PrepareCubeMapForSampling(m_DefaultCube.get());
+			m_DefaultCubePrepared = true;
+		}
 	}
 
 	void ConfigurePipeline(PipelineDesc desc)
@@ -97,10 +115,16 @@ public:
 			break;
 		}
 
-		GeometryFrameUBO fubo;
+		GeometryFrameUBO fubo{};
 		fubo.lightDir = glm::vec4(lightDir, 0.0f);
 		fubo.lightColor = glm::vec4(lightColor, 0.0f);
 		fubo.ambientStrength = ambientStrength;
+		const bool iblReady = frameData.IBLEnabled && frameData.IBL.IsBaked();
+		const auto& iblMaps = frameData.IBL.GetMaps();
+		fubo.iblIntensity = iblReady ? frameData.IBLIntensity : 0.0f;
+		fubo.iblMaxLod = iblReady && iblMaps.prefilteredMipLevels > 0
+			? static_cast<float>(iblMaps.prefilteredMipLevels - 1u) : 0.0f;
+		fubo.iblDiffuseWeight = frameData.IBLDiffuseWeight;
 		fubo.viewPos = glm::vec4(viewPos, 0.0f);
 		fubo.u_LightViewProj = (shadowTex && !frameData.ShadowSlots.empty())
 			? frameData.ShadowSlots[0].ViewProj
@@ -108,6 +132,7 @@ public:
 		fubo.u_ShadowMapEnabled = shadowTex ? 1 : 0;
 		fubo.u_ShadowMapSize = glm::vec2(2048.0f, 2048.0f);
 		fubo.u_LightSize = 50.0f;
+		fubo.iblSpecularWeight = frameData.IBLSpecularWeight;
 		fubo.hasNormalMap = 0;
 		m_FrameUBO->Upload(&fubo, sizeof(fubo));
 	}
@@ -280,7 +305,9 @@ private:
 		}
 		for (const auto& image : reflection.SampledImages)
 		{
-			if (image.Set != 0 || image.Binding < 10 || image.Type != "sampler2D" ||
+			const bool isSampler2D = image.Type == "sampler2D";
+			const bool isSamplerCube = image.Type == "samplerCube";
+			if (image.Set != 0 || image.Binding < 10 || (!isSampler2D && !isSamplerCube) ||
                 reflection.FindUniformBlock(image.Binding) || reflection.FindStorageBlock(image.Binding) ||
 				(!reflection.Transparent && IsSceneTexture(image.Name)))
 			{
@@ -288,7 +315,10 @@ private:
 				m_RejectedShaders.emplace(shader.get(), shader);
 				return nullptr;
 			}
-			state.descriptors->BindTexture(image.Binding, m_DefaultTex, image.Binding);
+			if (isSamplerCube)
+				state.descriptors->BindCubeMap(image.Binding, m_DefaultCube, image.Binding);
+			else
+				state.descriptors->BindTexture(image.Binding, m_DefaultTex, image.Binding);
 		}
 		// Vulkan freezes the descriptor layout when the pipeline is created.
 		state.descriptors->Apply(0);
@@ -360,6 +390,16 @@ private:
 			state.descriptors->BindUniformBuffer(binding, AcquireMaterialUBO(state, binding, mat));
 		for (const auto& image : state.shader->GetReflection().SampledImages)
 		{
+			if (image.Type == "samplerCube")
+			{
+				Ref<RHITextureCube> cube = m_DefaultCube;
+				if (image.Name == "u_IBLPrefilter" && textures.iblPrefilter)
+					cube = textures.iblPrefilter;
+				else if (image.Name == "u_IBLIrradiance" && textures.iblIrradiance)
+					cube = textures.iblIrradiance;
+				state.descriptors->BindCubeMap(image.Binding, cube, image.Binding);
+				continue;
+			}
 			RHITexture2D* texture = image.Name == "u_ShadowMap" && textures.shadow
 				? textures.shadow : nullptr;
 			if (image.Name == "u_OpaqueColor")
@@ -368,6 +408,8 @@ private:
 				texture = textures.opaqueDepth;
 			else if (image.Name == "u_AO")
 				texture = textures.ao;
+			else if (image.Name == "u_IBLBrdfLUT")
+				texture = textures.iblBrdfLUT;
 			Ref<RHITexture2D> materialTexture = mat->GetTexture(image.Name);
 			if (image.Name == "u_BaseColorMap" || image.Name == "texture_diffuse1")
 				materialTexture = mat->GetBaseColorTexture();
@@ -384,14 +426,17 @@ private:
 		glm::vec4 lightDir;
 		glm::vec4 lightColor;
 		float ambientStrength;
-		float _pad0[3];
+		float iblIntensity;
+		float iblMaxLod;
+		float iblDiffuseWeight;
 		glm::vec4 viewPos;
 		glm::mat4 u_LightViewProj;
 		int32_t hasNormalMap;
 		int32_t u_ShadowMapEnabled;
 		glm::vec2 u_ShadowMapSize;
 		float u_LightSize;
-		int32_t _pad1[3];
+		float iblSpecularWeight;
+		int32_t _pad1[2];
 	};
 
 	Ref<RHIBuffer> m_CameraUBO;
@@ -399,6 +444,8 @@ private:
 	Ref<RHIBuffer> m_NormalMapUBO;
 	Ref<RHIBuffer> m_LocalLights;
 	Ref<RHITexture2D> m_DefaultTex;
+	Ref<RHITextureCube> m_DefaultCube;
+	bool m_DefaultCubePrepared = false;
 	PipelineDesc m_PipelineDesc;
 	std::unordered_map<const RHIShader*, ShaderState> m_ShaderStates;
 	std::unordered_map<const RHIShader*, Ref<RHIShader>> m_RejectedShaders;

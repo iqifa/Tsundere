@@ -18,6 +18,8 @@ public:
     void BindCubeMap(uint32_t binding, Ref<RHITextureCube> cubemap, uint32_t unit) override;
     void BindStorageImage(uint32_t binding, Ref<RHIStorageImage> image, ImageAccess access, uint32_t unit) override;
     void BindStorageTexture(uint32_t binding, RHITexture2D* texture, ImageAccess access, uint32_t unit) override;
+    void BindStorageCubeMap(uint32_t binding, RHITextureCube* cubemap, ImageAccess access,
+                            uint32_t unit, uint32_t mipLevel = 0) override;
     void BindAccelerationStructure(uint32_t binding, Ref<RHIRayTracingScene> scene) override;
     void BindUniformBuffer(uint32_t binding, Ref<RHIBuffer> buffer, uint32_t dynamicRange = 0) override;
     void BindStorageBuffer(uint32_t binding, Ref<RHIBuffer> buffer) override;
@@ -44,6 +46,7 @@ private:
         UniformBuffer,
         StorageBuffer,
         StorageTexture,
+        StorageCubeMap,
         AccelerationStructure
     };
 
@@ -53,6 +56,8 @@ private:
         Ref<RHITexture2D> ownedTexture;
         RHITexture2D* texture = nullptr;
         Ref<RHITextureCube> cubemap;
+        RHITextureCube* storageCubemap = nullptr;
+        uint32_t mipLevel = 0;
         Ref<RHIStorageImage> storageImage;
         Ref<RHIBuffer> buffer;
         Ref<RHIRayTracingScene> accelerationStructure;

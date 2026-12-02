@@ -40,6 +40,12 @@ public:
     // (call RHICommandBuffer::PrepareTextureForStorage first; RDG does it for WriteUAV).
     virtual void BindStorageTexture(uint32_t binding, RHITexture2D* texture, ImageAccess access, uint32_t unit) = 0;
 
+    // Bind a storage-capable cubemap mip level as an imageCube for compute writes.
+    // GL: glBindImageTexture(unit, id, mipLevel, GL_TRUE, 0, ...).
+    // VK: STORAGE_IMAGE descriptor using a per-mip CUBE view in GENERAL layout.
+    virtual void BindStorageCubeMap(uint32_t binding, RHITextureCube* cubemap, ImageAccess access,
+                                    uint32_t unit, uint32_t mipLevel = 0) = 0;
+
     // Bind a top-level acceleration structure (`uniform accelerationStructureEXT`).
     // Only backends with RHIRayTracingScene::IsSupported() implement it.
     virtual void BindAccelerationStructure(uint32_t binding, Ref<RHIRayTracingScene> scene)

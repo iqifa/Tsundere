@@ -3,6 +3,7 @@
 #define NOMINMAX
 #endif
 #include <Windows.h>
+#include <commdlg.h>
 #include <string>
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>

@@ -8,6 +8,7 @@
 #include "Platform/Vulkan/VulkanPipeline.h"
 #include "stb_image/stb_image.h"
 
+#include <algorithm>
 #include <array>
 #include <cstring>
 #include <stdexcept>
@@ -47,8 +48,11 @@ VulkanTextureCube::~VulkanTextureCube()
 
 void VulkanTextureCube::Create(const TextureCubeDesc& desc)
 {
-    if (desc.assetPath.empty() && desc.facePaths.size() != 6)
+    const bool isEmptyGpuCubemap = desc.assetPath.empty() && desc.facePaths.empty();
+    if (!isEmptyGpuCubemap && desc.assetPath.empty() && desc.facePaths.size() != 6)
         throw std::runtime_error("VulkanTextureCube requires exactly six face paths");
+    if (isEmptyGpuCubemap && desc.size == 0)
+        throw std::runtime_error("VulkanTextureCube empty GPU cubemap requires size > 0");
 
     auto& context = RHIContext::Get();
     auto* vkContext = context ? dynamic_cast<RHIVulkanContext*>(context.get()) : nullptr;
@@ -65,71 +69,90 @@ void VulkanTextureCube::Create(const TextureCubeDesc& desc)
         throw std::runtime_error("VulkanTextureCube requires valid Vulkan device and queue handles");
     }
 
+    m_Format = desc.format;
+    m_MipLevels = std::max<uint32_t>(1u, desc.mipLevels);
+
     const VkFormat format = VulkanPipelineUtil::ToVkFormat(desc.format);
-    if (format != VK_FORMAT_R8G8B8A8_UNORM && format != VK_FORMAT_R8G8B8A8_SRGB)
-        throw std::runtime_error("VulkanTextureCube currently supports RGBA8 formats only");
+    if (format == VK_FORMAT_UNDEFINED)
+        throw std::runtime_error("VulkanTextureCube: unsupported cubemap format");
+    if (!isEmptyGpuCubemap && format != VK_FORMAT_R8G8B8A8_UNORM && format != VK_FORMAT_R8G8B8A8_SRGB)
+        throw std::runtime_error("VulkanTextureCube file loading currently supports RGBA8 formats only");
 
-    std::array<unsigned char*, 6> loadedFaces{};
-    std::array<int, 6> widths{};
-    std::array<int, 6> heights{};
     std::vector<unsigned char> pixels;
-
-    if (!desc.assetPath.empty())
+    if (isEmptyGpuCubemap)
+    {
+        m_Size = desc.size;
+    }
+    else if (!desc.assetPath.empty())
     {
         auto asset = Engine::CubemapAsset::Load(desc.assetPath);
         m_Size = asset.size;
         pixels = std::move(asset.pixels);
     }
-    else try
+    else
     {
-        for (uint32_t face = 0; face < 6; ++face)
+        std::array<unsigned char*, 6> loadedFaces{};
+        std::array<int, 6> widths{};
+        std::array<int, 6> heights{};
+        try
         {
-            int channels = 0;
-            loadedFaces[face] = Engine::LoadImageSTB(
-                desc.facePaths[face].c_str(),
-                &widths[face],
-                &heights[face],
-                &channels,
-                STBI_rgb_alpha,
-                false);
-
-            if (!loadedFaces[face])
+            for (uint32_t face = 0; face < 6; ++face)
             {
-                throw std::runtime_error(
-                    "Failed to load Vulkan cubemap face: " + desc.facePaths[face]);
+                int channels = 0;
+                loadedFaces[face] = Engine::LoadImageSTB(
+                    desc.facePaths[face].c_str(),
+                    &widths[face],
+                    &heights[face],
+                    &channels,
+                    STBI_rgb_alpha,
+                    false);
+
+                if (!loadedFaces[face])
+                {
+                    throw std::runtime_error(
+                        "Failed to load Vulkan cubemap face: " + desc.facePaths[face]);
+                }
+
+                if (widths[face] <= 0 || heights[face] <= 0 || widths[face] != heights[face])
+                    throw std::runtime_error("Vulkan cubemap faces must be non-empty square images");
+
+                if (face > 0 &&
+                    (widths[face] != widths[0] || heights[face] != heights[0]))
+                {
+                    throw std::runtime_error("Vulkan cubemap faces must have matching dimensions");
+                }
             }
 
-            if (widths[face] <= 0 || heights[face] <= 0 || widths[face] != heights[face])
-                throw std::runtime_error("Vulkan cubemap faces must be non-empty square images");
+            m_Size = static_cast<uint32_t>(widths[0]);
+            if (desc.size != 0 && desc.size != m_Size)
+                throw std::runtime_error("Vulkan cubemap face size does not match TextureCubeDesc::size");
 
-            if (face > 0 &&
-                (widths[face] != widths[0] || heights[face] != heights[0]))
+            const size_t faceBytes = static_cast<size_t>(m_Size) * m_Size * 4;
+            pixels.resize(faceBytes * 6);
+            for (uint32_t face = 0; face < 6; ++face)
+                std::memcpy(pixels.data() + faceBytes * face, loadedFaces[face], faceBytes);
+        }
+        catch (...)
+        {
+            for (unsigned char* face : loadedFaces)
             {
-                throw std::runtime_error("Vulkan cubemap faces must have matching dimensions");
+                if (face)
+                    stbi_image_free(face);
             }
+            throw;
         }
 
-        m_Size = static_cast<uint32_t>(widths[0]);
-        if (desc.size != 0 && desc.size != m_Size)
-            throw std::runtime_error("Vulkan cubemap face size does not match TextureCubeDesc::size");
-
-        const size_t faceBytes = static_cast<size_t>(m_Size) * m_Size * 4;
-        pixels.resize(faceBytes * 6);
-        for (uint32_t face = 0; face < 6; ++face)
-            std::memcpy(pixels.data() + faceBytes * face, loadedFaces[face], faceBytes);
-    }
-    catch (...)
-    {
         for (unsigned char* face : loadedFaces)
-        {
-            if (face)
-                stbi_image_free(face);
-        }
-        throw;
+            stbi_image_free(face);
     }
 
-    for (unsigned char* face : loadedFaces)
-        stbi_image_free(face);
+    VkImageUsageFlags vkUsage = VK_IMAGE_USAGE_SAMPLED_BIT;
+    if (!isEmptyGpuCubemap || (desc.usage & TextureUsage::TransferDst))
+        vkUsage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    if (desc.usage & TextureUsage::TransferSrc)
+        vkUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    if (desc.usage & TextureUsage::Storage)
+        vkUsage |= VK_IMAGE_USAGE_STORAGE_BIT;
 
     VkImageCreateInfo imageInfo{};
     imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
@@ -137,11 +160,11 @@ void VulkanTextureCube::Create(const TextureCubeDesc& desc)
     imageInfo.imageType = VK_IMAGE_TYPE_2D;
     imageInfo.format = format;
     imageInfo.extent = { m_Size, m_Size, 1 };
-    imageInfo.mipLevels = 1;
+    imageInfo.mipLevels = m_MipLevels;
     imageInfo.arrayLayers = 6;
     imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
     imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
-    imageInfo.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    imageInfo.usage = vkUsage;
     imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 
@@ -165,7 +188,8 @@ void VulkanTextureCube::Create(const TextureCubeDesc& desc)
         if (vkBindImageMemory(m_Device, m_Image, m_Memory, 0) != VK_SUCCESS)
             throw std::runtime_error("Failed to bind Vulkan cubemap memory");
 
-        Upload(pixels, static_cast<uint32_t>(pixels.size() / 6));
+        if (!isEmptyGpuCubemap)
+            Upload(pixels, static_cast<uint32_t>(pixels.size() / 6));
 
         VkImageViewCreateInfo viewInfo{};
         viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
@@ -174,11 +198,24 @@ void VulkanTextureCube::Create(const TextureCubeDesc& desc)
         viewInfo.format = format;
         viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
         viewInfo.subresourceRange.baseMipLevel = 0;
-        viewInfo.subresourceRange.levelCount = 1;
+        viewInfo.subresourceRange.levelCount = m_MipLevels;
         viewInfo.subresourceRange.baseArrayLayer = 0;
         viewInfo.subresourceRange.layerCount = 6;
         if (vkCreateImageView(m_Device, &viewInfo, nullptr, &m_ImageView) != VK_SUCCESS)
             throw std::runtime_error("Failed to create Vulkan cubemap image view");
+
+        if (desc.usage & TextureUsage::Storage)
+        {
+            m_MipStorageViews.resize(m_MipLevels, VK_NULL_HANDLE);
+            for (uint32_t mip = 0; mip < m_MipLevels; ++mip)
+            {
+                VkImageViewCreateInfo mipViewInfo = viewInfo;
+                mipViewInfo.subresourceRange.baseMipLevel = mip;
+                mipViewInfo.subresourceRange.levelCount = 1;
+                if (vkCreateImageView(m_Device, &mipViewInfo, nullptr, &m_MipStorageViews[mip]) != VK_SUCCESS)
+                    throw std::runtime_error("Failed to create Vulkan cubemap mip storage view");
+            }
+        }
 
         VkSamplerCreateInfo samplerInfo{};
         samplerInfo.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
@@ -192,7 +229,7 @@ void VulkanTextureCube::Create(const TextureCubeDesc& desc)
         samplerInfo.anisotropyEnable = VK_FALSE;
         samplerInfo.compareEnable = VK_FALSE;
         samplerInfo.minLod = 0.0f;
-        samplerInfo.maxLod = 0.0f;
+        samplerInfo.maxLod = static_cast<float>(m_MipLevels > 0 ? m_MipLevels - 1 : 0);
         samplerInfo.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK;
         samplerInfo.unnormalizedCoordinates = VK_FALSE;
         if (vkCreateSampler(m_Device, &samplerInfo, nullptr, &m_Sampler) != VK_SUCCESS)
@@ -363,6 +400,12 @@ void VulkanTextureCube::Destroy()
 
     if (m_Sampler != VK_NULL_HANDLE)
         vkDestroySampler(m_Device, m_Sampler, nullptr);
+    for (VkImageView mipView : m_MipStorageViews)
+    {
+        if (mipView != VK_NULL_HANDLE)
+            vkDestroyImageView(m_Device, mipView, nullptr);
+    }
+    m_MipStorageViews.clear();
     if (m_ImageView != VK_NULL_HANDLE)
         vkDestroyImageView(m_Device, m_ImageView, nullptr);
     if (m_Image != VK_NULL_HANDLE)
@@ -375,6 +418,14 @@ void VulkanTextureCube::Destroy()
     m_Image = VK_NULL_HANDLE;
     m_Memory = VK_NULL_HANDLE;
     m_Layout = VK_IMAGE_LAYOUT_UNDEFINED;
+}
+
+VkImageView VulkanTextureCube::GetStorageImageView(uint32_t mipLevel) const
+{
+    if (m_MipStorageViews.empty())
+        return m_ImageView;
+    const uint32_t clamped = std::min(mipLevel, static_cast<uint32_t>(m_MipStorageViews.size() - 1));
+    return m_MipStorageViews[clamped];
 }
 
 uint32_t VulkanTextureCube::FindMemoryType(
