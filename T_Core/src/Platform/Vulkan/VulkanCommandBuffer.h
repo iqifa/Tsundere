@@ -58,5 +58,6 @@ private:
     VkPipelineLayout m_CurrentPipelineLayout = VK_NULL_HANDLE;
     VkPipelineBindPoint m_CurrentBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
     VkShaderStageFlags m_CurrentPushStages = VK_SHADER_STAGE_VERTEX_BIT;
+    PrimitiveTopology m_CurrentTopology = PrimitiveTopology::Triangles;
     VkBuffer m_CurrentIndexBuffer = VK_NULL_HANDLE;
 };

@@ -6,6 +6,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include<Platform/RenderAPI.h>
+#include<Platform/RHI/RHIGpuTimer.h>
 #include<Debug/Debug.h>
 using ResourceId = uint32_t;
 using PassId = uint32_t;
@@ -240,6 +241,9 @@ struct T_API RGPass
 
 	bool culled = false;
 	bool setupComplete = false;
+
+	// Lazily created per-pass GPU timestamp query timer for profiling.
+	Ref<RHIGpuTimer> gpuTimer;
 };
 
 #pragma endregion

@@ -10,6 +10,7 @@
 #include "Panels/ModelEditorPanel.h"
 #include "Trans/SceneCamera.h"
 #include "Debug/Debug.h"
+#include "Debug/Profiler.h"
 #ifdef RenderAPI_Vulkan
 #include "Platform/Vulkan/VulkanDeletionQueue.h"
 #endif
@@ -43,26 +44,45 @@ namespace Engine {
 
 		while (m_Running)
 		{
+			Profiler::BeginFrame();
+
 			// Phase 0: Complete any async resource loads (GPU upload on main thread)
-			ResourceLoader::ProcessMainThreadCompletions();
+			{
+				PROFILE_SCOPE("ResourceLoader::Completions");
+				ResourceLoader::ProcessMainThreadCompletions();
+			}
 
 			// Phase 0.5: Flush deferred GL deletions (safe thread-agnostic GPU resource cleanup)
-			GPUDeletionQueue::Flush();
+			{
+				PROFILE_SCOPE("GPUDeletionQueue::Flush");
+				GPUDeletionQueue::Flush();
+			}
 
 			// Phase 1: Dispatch queued load requests to worker thread
-			ResourceLoader::DispatchQueuedLoads();
+			{
+				PROFILE_SCOPE("ResourceLoader::Dispatch");
+				ResourceLoader::DispatchQueuedLoads();
+			}
 
-			RHIRenderer::BeginFrame();
+			{
+				PROFILE_SCOPE("RHI::BeginFrame");
+				RHIRenderer::BeginFrame();
+			}
 			const bool frameActive = RHIRenderer::IsFrameActive();
 			if (frameActive)
 			{
+				PROFILE_SCOPE("Layers::OnUpdate");
 				for (auto layer : layerStack.GetLayerSnapshot())
+				{
+					PROFILE_SCOPE(layer->GetName().c_str());
 					layer->OnUpdate();
+				}
 			}
 
 			const bool renderUI = frameActive || ImGui::GetPlatformIO().Viewports.Size > 1;
 			if (renderUI)
 			{
+				PROFILE_SCOPE("ImGui::Render");
 				RHIImGUIRenderer::Begin(*this, m_Time);
 				for (auto layer : layerStack.GetLayerSnapshot())
 				{
@@ -74,10 +94,18 @@ namespace Engine {
 			// A minimized main window may wait for input in EndFrame.
 			if (renderUI && !frameActive)
 				RHIImGUIRenderer::RenderPlatformWindows();
-			RHIRenderer::EndFrame();
+			{
+				PROFILE_SCOPE("RHI::EndFrame");
+				RHIRenderer::EndFrame();
+			}
 			// Detached panels may sample textures produced by this frame's main submission.
 			if (renderUI && frameActive)
+			{
+				PROFILE_SCOPE("ImGui::PlatformWindows");
 				RHIImGUIRenderer::RenderPlatformWindows();
+			}
+
+			Profiler::EndFrame();
 		}
 
 		// GPU objects live in layers and static caches. Their destructors must

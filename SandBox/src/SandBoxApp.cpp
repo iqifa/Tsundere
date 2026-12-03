@@ -5,6 +5,7 @@
 #include"Inspect.h"
 #include"Editor_Panel/VulkanExample.h"
 #include"Panels/ConsolePanel.h"
+#include"Panels/ProfilerPanel.h"
 #include"Panels/ModelEditorPanel.h"
 #include"Panels/AssetsPanel.h"
 #include"HeadLine.h"
@@ -33,6 +34,7 @@ public:
 		assets->OnOpenScene = [inspector](const std::string& path) { inspector->LoadScene(path); };
 		PushLayer(assets);
 		PushLayer(new ConsolePanel("Console"));
+		PushLayer(new Engine::ProfilerPanel("Profiler"));
 	}
 	~SandBox() {}
 

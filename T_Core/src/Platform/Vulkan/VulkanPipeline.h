@@ -16,6 +16,7 @@ public:
     VkPipelineLayout GetPipelineLayout() const { return m_PipelineLayout; }
     VkPipelineBindPoint GetBindPoint() const { return m_BindPoint; }
     VkShaderStageFlags GetPushConstantStages() const { return m_PushConstantStages; }
+    PrimitiveTopology GetTopology() const { return m_Desc.topology; }
 
 private:
     bool CreatePipelineLayout(VkDevice device, VkShaderStageFlags pushStages);

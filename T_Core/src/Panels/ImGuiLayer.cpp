@@ -32,6 +32,12 @@ bool& EditorWindows::Console()
     return open;
 }
 
+bool& EditorWindows::Profiler()
+{
+    static bool open = false;
+    return open;
+}
+
 namespace Engine
 {
     namespace
@@ -175,6 +181,7 @@ namespace Engine
                 ImGui::MenuItem("Shadow Map", nullptr, &EditorWindows::ShadowMap());
                 ImGui::MenuItem("Skybox", nullptr, &EditorWindows::Skybox());
                 ImGui::MenuItem("Render Graph", nullptr, &EditorWindows::RenderGraph());
+                ImGui::MenuItem("Profiler", nullptr, &EditorWindows::Profiler());
                 if (drawWindowMenu)
                     drawWindowMenu();
                 ImGui::EndMenu();

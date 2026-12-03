@@ -1,4 +1,5 @@
 #include "VulkanCommandBuffer.h"
+#include "Debug/Profiler.h"
 #include "Platform/Vulkan/VulkanFramebuffer.h"
 #include "Platform/Vulkan/VulkanBuffer.h"
 #include "Platform/Vulkan/VulkanTexture2D.h"
@@ -379,6 +380,7 @@ void VulkanCommandBuffer::BindPipeline(Ref<RHIPipeline> pipeline)
     m_CurrentPipelineLayout = p->GetPipelineLayout();
     m_CurrentBindPoint = p->GetBindPoint();
     m_CurrentPushStages = p->GetPushConstantStages();
+    m_CurrentTopology = p->GetTopology();
 }
 
 void VulkanCommandBuffer::BindVertexBuffer(Ref<RHIBuffer> vb, uint32_t binding)
@@ -447,19 +449,54 @@ void VulkanCommandBuffer::PushConstants(const void* data, uint32_t size)
         size,
         data);
 }
-void VulkanCommandBuffer::Draw(uint32_t count, uint32_t first) { if (Cmd() && m_CurrentPipeline) vkCmdDraw(Cmd(), count, 1, first, 0); }
-void VulkanCommandBuffer::DrawIndexed(uint32_t count, uint32_t first) { if (Cmd() && m_CurrentPipeline && m_CurrentIndexBuffer) vkCmdDrawIndexed(Cmd(), count, 1, first, 0, 0); }
+namespace {
+    uint32_t ComputeVkTriangleCount(PrimitiveTopology topology, uint32_t count)
+    {
+        switch (topology)
+        {
+        case PrimitiveTopology::Triangles:
+            return count / 3;
+        case PrimitiveTopology::TriangleStrip:
+            return count >= 3 ? (count - 2) : 0;
+        default:
+            return 0;
+        }
+    }
+}
+
+void VulkanCommandBuffer::Draw(uint32_t count, uint32_t first)
+{
+    if (Cmd() && m_CurrentPipeline)
+    {
+        vkCmdDraw(Cmd(), count, 1, first, 0);
+        Engine::Profiler::RecordDraw(count, ComputeVkTriangleCount(m_CurrentTopology, count));
+    }
+}
+void VulkanCommandBuffer::DrawIndexed(uint32_t count, uint32_t first)
+{
+    if (Cmd() && m_CurrentPipeline && m_CurrentIndexBuffer)
+    {
+        vkCmdDrawIndexed(Cmd(), count, 1, first, 0, 0);
+        Engine::Profiler::RecordDrawIndexed(count, ComputeVkTriangleCount(m_CurrentTopology, count));
+    }
+}
 void VulkanCommandBuffer::DrawFullscreenQuad() { Draw(3, 0); }
 void VulkanCommandBuffer::Dispatch(uint32_t x, uint32_t y, uint32_t z)
 {
     if (Cmd() && m_CurrentPipeline && m_CurrentBindPoint == VK_PIPELINE_BIND_POINT_COMPUTE)
+    {
         vkCmdDispatch(Cmd(), x, y, z);
+        Engine::Profiler::RecordDispatch();
+    }
 }
 void VulkanCommandBuffer::DispatchIndirect(Ref<RHIBuffer> indirectBuffer, uint32_t offset)
 {
     auto* b = indirectBuffer ? dynamic_cast<VulkanBuffer*>(indirectBuffer.get()) : nullptr;
     if (b && Cmd() && m_CurrentPipeline && m_CurrentBindPoint == VK_PIPELINE_BIND_POINT_COMPUTE)
+    {
         vkCmdDispatchIndirect(Cmd(), b->GetBuffer(), static_cast<VkDeviceSize>(offset));
+        Engine::Profiler::RecordDispatch();
+    }
 }
 
 void VulkanCommandBuffer::ResourceBarrier()

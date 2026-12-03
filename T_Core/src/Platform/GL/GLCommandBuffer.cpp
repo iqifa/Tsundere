@@ -4,6 +4,7 @@
 #include "GLPipeline.h"
 #include "GLDescriptorSet.h"
 #include "GLDebug.h"
+#include "Debug/Profiler.h"
 #include "Platform/RenderAPIConfig.h"
 #include "Platform/RHI/RHIShader.h"
 #include "Platform/RHI/RHITexture.h"
@@ -249,32 +250,53 @@ void GLCommandBuffer::PushConstants(const void* data, uint32_t size)
         shader->ApplyPushConstants(data, size);
 }
 
+namespace {
+    uint32_t ComputeTriangleCount(PrimitiveTopology topology, uint32_t count)
+    {
+        switch (topology)
+        {
+        case PrimitiveTopology::Triangles:
+            return count / 3;
+        case PrimitiveTopology::TriangleStrip:
+            return count >= 3 ? (count - 2) : 0;
+        default:
+            return 0;
+        }
+    }
+}
+
 void GLCommandBuffer::Draw(uint32_t vertexCount, uint32_t firstVertex)
 {
-    unsigned int prim = m_CurrentPipeline
-        ? GLPipelineUtil::ToGLPrimitive(m_CurrentPipeline->GetTopology())
-        : GL_TRIANGLES;
+    const PrimitiveTopology topo = m_CurrentPipeline
+        ? m_CurrentPipeline->GetTopology()
+        : PrimitiveTopology::Triangles;
+    unsigned int prim = GLPipelineUtil::ToGLPrimitive(topo);
     GLCall(glDrawArrays(prim, firstVertex, vertexCount));
+    Engine::Profiler::RecordDraw(vertexCount, ComputeTriangleCount(topo, vertexCount));
 }
 
 void GLCommandBuffer::DrawIndexed(uint32_t indexCount, uint32_t firstIndex)
 {
-    unsigned int prim = m_CurrentPipeline
-        ? GLPipelineUtil::ToGLPrimitive(m_CurrentPipeline->GetTopology())
-        : GL_TRIANGLES;
+    const PrimitiveTopology topo = m_CurrentPipeline
+        ? m_CurrentPipeline->GetTopology()
+        : PrimitiveTopology::Triangles;
+    unsigned int prim = GLPipelineUtil::ToGLPrimitive(topo);
     GLCall(glDrawElements(prim, indexCount, GL_UNSIGNED_INT,
         reinterpret_cast<void*>(static_cast<uintptr_t>(firstIndex * sizeof(unsigned int)))));
+    Engine::Profiler::RecordDrawIndexed(indexCount, ComputeTriangleCount(topo, indexCount));
 }
 
 void GLCommandBuffer::DrawFullscreenQuad()
 {
     // Draw 3 vertices — vertex shader generates fullscreen triangle from gl_VertexID
     GLCall(glDrawArrays(GL_TRIANGLES, 0, 3));
+    Engine::Profiler::RecordDraw(3, 1);
 }
 
 void GLCommandBuffer::Dispatch(uint32_t groupsX, uint32_t groupsY, uint32_t groupsZ)
 {
     GLCall(glDispatchCompute(groupsX, groupsY, groupsZ));
+    Engine::Profiler::RecordDispatch();
 }
 
 void GLCommandBuffer::DispatchIndirect(Ref<RHIBuffer> indirectBuffer, uint32_t offset)
@@ -287,6 +309,7 @@ void GLCommandBuffer::DispatchIndirect(Ref<RHIBuffer> indirectBuffer, uint32_t o
     GLCall(glBindBuffer(GL_DISPATCH_INDIRECT_BUFFER, glBuf->GetGLID()));
     GLCall(glDispatchComputeIndirect(static_cast<GLintptr>(offset)));
     GLCall(glBindBuffer(GL_DISPATCH_INDIRECT_BUFFER, 0));
+    Engine::Profiler::RecordDispatch();
 }
 
 void GLCommandBuffer::ResourceBarrier()

@@ -1,6 +1,8 @@
 #include"RenderGraph.h"
 #include"RenderGraphPass.h"
+#include"Debug/Profiler.h"
 #include <algorithm>
+#include <chrono>
 
 RenderGraph::~RenderGraph()
 {
@@ -288,6 +290,8 @@ void RenderGraph::Compile()
 
 void RenderGraph::Execute(RHIContext& context)
 {
+    PROFILE_SCOPE("RenderGraph::Execute");
+
     Ref<RHICommandBuffer> commandBuffer = context.GetCommandBuffer();
     if (!commandBuffer)
     {
@@ -297,13 +301,47 @@ void RenderGraph::Execute(RHIContext& context)
 
     commandBuffer->Begin();
 
+    const bool profileEnabled = Engine::Profiler::IsEnabled();
     for (PassId passId : executionOrder_)
     {
         auto& pass = passes_[passId];
         if (pass.culled || !pass.instance || !pass.instance->IsEnabled())
             continue;
 
-        ExecutePass(pass, *commandBuffer);
+        if (!profileEnabled)
+        {
+            ExecutePass(pass, *commandBuffer);
+            continue;
+        }
+
+        if (!pass.gpuTimer)
+            pass.gpuTimer = RHIGpuTimer::Create();
+
+        const Engine::RenderStats beforeStats = Engine::Profiler::GetCurrentRenderStats();
+        const auto cpuStart = std::chrono::steady_clock::now();
+        {
+            PROFILE_SCOPE(pass.name.c_str());
+            if (pass.gpuTimer)
+                pass.gpuTimer->Begin(*commandBuffer);
+
+            ExecutePass(pass, *commandBuffer);
+
+            if (pass.gpuTimer)
+                pass.gpuTimer->End(*commandBuffer);
+        }
+        const double cpuMs = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - cpuStart).count();
+        const Engine::RenderStats afterStats = Engine::Profiler::GetCurrentRenderStats();
+        const double gpuMs = pass.gpuTimer ? pass.gpuTimer->GetMilliseconds() : -1.0;
+
+        Engine::Profiler::RecordGpuPass(
+            pass.name,
+            pass.group,
+            gpuMs,
+            cpuMs,
+            afterStats.drawCalls - beforeStats.drawCalls,
+            afterStats.dispatchCalls - beforeStats.dispatchCalls,
+            afterStats.triangles - beforeStats.triangles);
     }
 
     for (auto& resource : resources_)

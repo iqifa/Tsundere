@@ -10,4 +10,5 @@ struct T_API EditorWindows
 	static bool& Console();
 	static bool& Skybox();
 	static bool& RenderGraph();
+	static bool& Profiler();
 };
