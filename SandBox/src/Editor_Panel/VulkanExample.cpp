@@ -800,6 +800,10 @@ void VulkanExampleLayer::DrawSkyboxSettings()
 						: 4.0f;
 					ImGui::SliderFloat("Prefilter Mip LOD", &m_GraphFrameData->SkyboxPreviewLod, 0.0f, maxLod, "%.2f");
 				}
+				const char* outputColorSpaces[] = { "Linear", "sRGB" };
+				ImGui::Combo("Output Color Space", &m_GraphFrameData->SkyboxOutputColorSpace,
+					outputColorSpaces, IM_ARRAYSIZE(outputColorSpaces));
+				ImGui::SetItemTooltip("Linear: physically based scene radiance (use with Tone Mapping).\nsRGB: gamma-encoded display output (for viewing without Tone Mapping).");
 
 				ImGui::Checkbox("Enable IBL Lighting", &m_GraphFrameData->IBLEnabled);
 				if (m_GraphFrameData->IBLEnabled)

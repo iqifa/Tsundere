@@ -21,7 +21,8 @@ layout(binding=12) uniform samplerCube sky;
 layout(std140,binding=0) uniform SkyCamera
 {
     mat4 inverseSkyViewProj;
-    // x: mip lod, y: >0.5 means cubemap is already linear HDR (prefilter / irradiance)
+    // x: mip lod, y: >0.5 means cubemap is already linear HDR (prefilter / irradiance),
+    // z: >0.5 outputs sRGB-encoded sky color instead of linear radiance
     vec4 previewParams;
 };
 void main() {
@@ -39,5 +40,7 @@ void main() {
     vec3 skyRadiance = previewParams.y > 0.5
         ? textureLod(sky, direction.xyz, previewParams.x).rgb
         : SampleSkyboxLinear(sky, direction.xyz);
+    if (previewParams.z > 0.5)
+        skyRadiance = EncodeSkyboxSRGB(skyRadiance);
     color = vec4(surface.rgb + (1.0-coverage) * skyRadiance,1);
 }

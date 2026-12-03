@@ -154,6 +154,7 @@ struct RGFrameData
 	// Skybox / IBL preview & deferred lighting controls.
 	int SkyboxPreviewMode = 0;      // 0 = Original, 1 = Prefiltered, 2 = Irradiance
 	float SkyboxPreviewLod = 0.0f;  // Mip level when SkyboxPreviewMode == 1
+	int SkyboxOutputColorSpace = 0; // 0 = Linear, 1 = sRGB
 	bool IBLEnabled = false;
 	float IBLIntensity = 1.0f;
 	float IBLDiffuseWeight = 1.0f;

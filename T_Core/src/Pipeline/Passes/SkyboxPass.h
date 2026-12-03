@@ -87,7 +87,8 @@ public:
             }
         }
 
-        const SkyCameraUBO ubo{ inverse, glm::vec4(lod, isLinear, 0.0f, 0.0f) };
+        const float outputSRGB = (m_Frame && m_Frame->SkyboxOutputColorSpace == 1) ? 1.0f : 0.0f;
+        const SkyCameraUBO ubo{ inverse, glm::vec4(lod, isLinear, outputSRGB, 0.0f) };
         m_Uniform->Upload(&ubo, sizeof(ubo));
         m_Set->Reset();
         m_Set->BindUniformBuffer(0,m_Uniform);
