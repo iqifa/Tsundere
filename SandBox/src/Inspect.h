@@ -19,6 +19,7 @@ public:
 	uint64_t m_SceneAssetUid = 0;
 	void LoadScene(const std::string& path);
 	void SaveScene(bool saveAs = false);
+	void UnloadScene();
 	void RememberSceneAsset();
 
 	void OnUpdate() override;

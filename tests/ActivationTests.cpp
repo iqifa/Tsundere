@@ -201,9 +201,22 @@ int main()
     const std::string path = "build/activation-tests/state.tscene";
     std::string error;
     child.GetComponent<Component::Tag>().Static = true;
+    if (currentcamera)
+        currentcamera->SetPose({1.5f, 2.5f, -6.25f}, 125.0f, -18.5f, 38.0f, 0.25f, 500.0f);
     assert(SceneSerializer::Save(scene, path, error));
+    if (currentcamera)
+        currentcamera->SetPose({0.0f, 0.0f, 0.0f}, 0.0f, 0.0f, 45.0f, 0.1f, 1000.0f);
     Scene loaded;
     assert(SceneSerializer::Load(loaded, path, error));
+    if (currentcamera)
+    {
+        assert(glm::length(currentcamera->getpos() - glm::vec3(1.5f, 2.5f, -6.25f)) < 1e-4f);
+        assert(std::abs(currentcamera->getYaw() - 125.0f) < 1e-4f);
+        assert(std::abs(currentcamera->getPitch() - (-18.5f)) < 1e-4f);
+        assert(std::abs(currentcamera->getFov() - 38.0f) < 1e-4f);
+        assert(std::abs(currentcamera->getNear() - 0.25f) < 1e-4f);
+        assert(std::abs(currentcamera->getFar() - 500.0f) < 1e-4f);
+    }
     for (auto id : loaded.m_Registry.view<Component::Tag>()) assert(!loaded.IsActive(id));
     // Static round-trips (version 4).
     int staticCount = 0;
@@ -224,11 +237,13 @@ int main()
         std::ofstream file(target);
         file << text.str();
     };
-    // Version 3 files (no Static field) still load, with Static = false.
+    // Version 3 files (no Static / SceneCamera fields) still load, with Static = false.
     const std::string v3Path = "build/activation-tests/v3.tscene";
     rewrite(v3Path, [](std::string& line) {
         if (line.rfind("Static:", 0) == 0) return false;
-        if (line == "Version: 5") line = "Version: 3";
+        if (line.rfind("SceneCamera:", 0) == 0 || line.rfind("CameraPosition:", 0) == 0 ||
+            line.rfind("CameraYawPitch:", 0) == 0 || line.rfind("CameraProjection:", 0) == 0) return false;
+        if (line == "Version: 6") line = "Version: 3";
         return true;
     });
     {
@@ -257,7 +272,10 @@ int main()
         std::ostringstream text;
         for (std::string line; std::getline(saved, line); )
         {
-            if (line == "Version: 5") line = "Version: 4";
+            if (line.rfind("SceneCamera:", 0) == 0 || line.rfind("CameraPosition:", 0) == 0 ||
+                line.rfind("CameraYawPitch:", 0) == 0 || line.rfind("CameraProjection:", 0) == 0)
+                continue;
+            if (line == "Version: 6") line = "Version: 4";
             if (line.rfind("Light: 1 ", 0) == 0)
             {
                 std::istringstream tokens(line);
@@ -287,12 +305,14 @@ int main()
     const std::string legacyPath = "build/activation-tests/legacy.tscene";
     rewrite(legacyPath, [](std::string& line) {
         if (line.rfind("Active:", 0) == 0 || line.rfind("Static:", 0) == 0) return false;
-        if (line == "Version: 5") line = "Version: 2";
+        if (line.rfind("SceneCamera:", 0) == 0 || line.rfind("CameraPosition:", 0) == 0 ||
+            line.rfind("CameraYawPitch:", 0) == 0 || line.rfind("CameraProjection:", 0) == 0) return false;
+        if (line == "Version: 6") line = "Version: 2";
         return true;
     });
     const auto revision = loaded.Revision;
     assert(!SceneSerializer::Load(loaded, legacyPath, error));
-    assert(error == "Unsupported scene version: 2 (expected 3 to 5)");
+    assert(error == "Unsupported scene version: 2 (expected 3 to 6)");
     assert(loaded.Revision == revision);
     assert(loaded.m_Registry.view<Component::Tag>().size() == 2);
     for (auto id : loaded.m_Registry.view<Component::Tag>()) assert(!loaded.IsActive(id));

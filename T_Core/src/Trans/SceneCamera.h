@@ -32,10 +32,15 @@ public:
 	glm::vec3 getpos();
 	glm::vec3 getTarget();
 	glm::vec3 getFront();
-	float getFov() { return fov; }
+	float getYaw() const { return yaw; }
+	float getPitch() const { return pitch; }
+	float getFov() const { return fov; }
 	float getFar() const { return far_plane; }
 	float getNear() const { return near_plan; }
+	void SetOrientation(float newYaw, float newPitch);
+	void SetFov(float newFov);
 	bool SetClipPlanes(float nearPlane, float farPlane);
+	void SetPose(const glm::vec3& pos, float newYaw, float newPitch, float newFov, float nearPlane, float farPlane);
 	static constexpr float DefaultNear = 0.1f;
 	static constexpr float DefaultFar = 1000.0f;
 

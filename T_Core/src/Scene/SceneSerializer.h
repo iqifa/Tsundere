@@ -4,6 +4,7 @@
 #endif
 #include <Windows.h>
 #include "Scene/Scene.h"
+#include "Trans/SceneCamera.h"
 #include "Core/Assets/AssetDatabase.h"
 #include "Core/MaterialLibrary.h"
 #include "Platform/RHI/RHITextureLibrary.h"
@@ -200,7 +201,16 @@ public:
             std::vector<entt::entity> entities;
             std::unordered_map<const Engine::Material*, size_t> materialIds;
             for (auto entity : scene.m_Registry.view<Component::ID>()) entities.push_back(entity);
-            out << "# Tsundere Scene File\nVersion: 5\nEntities: " << entities.size() << '\n';
+            out << "# Tsundere Scene File\nVersion: 6\n";
+            out << "SceneCamera: " << (currentcamera != nullptr) << '\n';
+            if (currentcamera)
+            {
+                out << "CameraPosition: "; WriteVector(out, currentcamera->getpos());
+                out << "\nCameraYawPitch: " << currentcamera->getYaw() << ' ' << currentcamera->getPitch()
+                    << "\nCameraProjection: " << currentcamera->getFov() << ' '
+                    << currentcamera->getNear() << ' ' << currentcamera->getFar() << '\n';
+            }
+            out << "Entities: " << entities.size() << '\n';
             for (auto entity : entities)
             {
                 auto& registry = scene.m_Registry;
@@ -284,9 +294,26 @@ public:
                 throw std::runtime_error("Unsupported scene format");
             Field(in, "Version:");
             in >> version;
+            // 6 = 保存编辑器/场景相机（位置、偏航/俯仰角、FOV、近远裁剪面）；
             // 5 = Light 不再存方向（改由 Transform.Rotation 决定）；4 = Tag 增加 Static；3 仍可读取（Static 默认 false）
-            if (version < 3 || version > 5)
-                throw std::runtime_error("Unsupported scene version: " + std::to_string(version) + " (expected 3 to 5)");
+            if (version < 3 || version > 6)
+                throw std::runtime_error("Unsupported scene version: " + std::to_string(version) + " (expected 3 to 6)");
+            bool hasSceneCamera = false;
+            glm::vec3 camPos(0.0f);
+            float camYaw = 90.0f, camPitch = 0.0f;
+            float camFov = 45.0f, camNear = SceneCamera::DefaultNear, camFar = SceneCamera::DefaultFar;
+            if (version >= 6)
+            {
+                Field(in, "SceneCamera:");
+                in >> hasSceneCamera;
+                if (hasSceneCamera)
+                {
+                    Field(in, "CameraPosition:"); ReadVector(in, camPos);
+                    Field(in, "CameraYawPitch:"); in >> camYaw >> camPitch;
+                    Field(in, "CameraProjection:"); in >> camFov >> camNear >> camFar;
+                }
+                if (!in) throw std::runtime_error("Invalid scene camera data");
+            }
             Field(in, "Entities:");
             Scene loaded;
             std::unordered_map<uint64_t, entt::entity> entities;
@@ -380,6 +407,10 @@ public:
             }
             scene.m_Registry.swap(loaded.m_Registry);
             ++scene.Revision;
+            if (hasSceneCamera && currentcamera)
+            {
+                currentcamera->SetPose(camPos, camYaw, camPitch, camFov, camNear, camFar);
+            }
             error.clear();
             return true;
         }

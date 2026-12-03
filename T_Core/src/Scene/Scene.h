@@ -71,6 +71,11 @@ public:
 
 		return entity;
 	}
+	void Clear()
+	{
+		m_Registry.clear();
+		++Revision;
+	}
 	void Render()
 	{
 		

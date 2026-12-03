@@ -82,6 +82,50 @@ bool SceneCamera::SetClipPlanes(float nearPlane, float farPlane)
 	return true;
 }
 
+void SceneCamera::SetOrientation(float newYaw, float newPitch)
+{
+	if (!std::isfinite(newYaw) || !std::isfinite(newPitch))
+		return;
+	yaw = newYaw;
+	pitch = newPitch;
+	if (pitch > 89.0f)
+		pitch = 89.0f;
+	if (pitch < -89.0f)
+		pitch = -89.0f;
+
+	vec3 front;
+	front.x = cos(radians(yaw)) * cos(radians(pitch));
+	front.y = sin(radians(pitch));
+	front.z = sin(radians(yaw)) * cos(radians(pitch));
+
+	cameraFront = normalize(front);
+	vec3 right = normalize(cross(cameraFront, WorldUp));
+	cameraUp = normalize(cross(right, cameraFront));
+	cameraTarget = cameraPos + cameraFront;
+	m_PrevSkyValid = false;
+}
+
+void SceneCamera::SetFov(float newFov)
+{
+	if (!std::isfinite(newFov))
+		return;
+	if (newFov < 1.0f)
+		newFov = 1.0f;
+	if (newFov > 120.0f)
+		newFov = 120.0f;
+	fov = newFov;
+	m_PrevSkyValid = false;
+}
+
+void SceneCamera::SetPose(const glm::vec3& pos, float newYaw, float newPitch, float newFov, float nearPlane, float farPlane)
+{
+	if (std::isfinite(pos.x) && std::isfinite(pos.y) && std::isfinite(pos.z))
+		cameraPos = pos;
+	SetOrientation(newYaw, newPitch);
+	SetFov(newFov);
+	SetClipPlanes(nearPlane, farPlane);
+}
+
 void SceneCamera::ProcessKeyboard(GLFWwindow* window, float speed)
 {
 	vec3 cameraUp(0.0f, 1.0f, 0.0f);

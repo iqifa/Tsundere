@@ -49,6 +49,16 @@ void Inspect::SaveScene(bool saveAs)
  RememberSceneAsset();
 }
 
+void Inspect::UnloadScene()
+{
+	if (m_Context)
+		m_Context->Clear();
+	m_SelectedContext = null;
+	m_SceneFile.clear();
+	m_SceneAssetUid = 0;
+	m_SceneFileError.clear();
+}
+
 void Inspect::OnUpdate()
 {
 }
@@ -86,11 +96,26 @@ void Inspect::OnImGuiRender()
 	ImGui::Begin("Hire");
 	if (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_S, false))
 		SaveScene(ImGui::GetIO().KeyShift);
-	if (!m_SceneFile.empty())
+	const bool hasEntities = m_Context && !m_Context->m_Registry.view<Component::ID>().empty();
+	const bool canUnload = !m_SceneFile.empty() || hasEntities;
 	{
-		const auto registeredPath = Engine::AssetDatabase::Resolve(m_SceneAssetUid, Engine::AssetKind::Scene);
-		const auto name = AssetPicker::Name(registeredPath.empty() ? m_SceneFile : registeredPath);
-		ImGui::TextWrapped("%s", name.c_str());
+		std::string sceneLabel = "Untitled Scene";
+		if (!m_SceneFile.empty())
+		{
+			const auto registeredPath = Engine::AssetDatabase::Resolve(m_SceneAssetUid, Engine::AssetKind::Scene);
+			sceneLabel = AssetPicker::Name(registeredPath.empty() ? m_SceneFile : registeredPath);
+		}
+		ImGui::AlignTextToFramePadding();
+		ImGui::TextUnformatted(sceneLabel.c_str());
+		ImGui::SameLine();
+		const float btnW = ImGui::CalcTextSize("Unload").x + ImGui::GetStyle().FramePadding.x * 2.0f;
+		const float rightX = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - btnW;
+		if (rightX > ImGui::GetCursorPosX())
+			ImGui::SetCursorPosX(rightX);
+		ImGui::BeginDisabled(!canUnload);
+		if (ImGui::Button("Unload"))
+			UnloadScene();
+		ImGui::EndDisabled();
 	}
 	if (!m_SceneFileError.empty()) ImGui::TextWrapped("%s", m_SceneFileError.c_str());
 	ImGui::Separator();
@@ -134,6 +159,13 @@ void Inspect::OnImGuiRender()
 				// MeshRender / Light 的销毁由 EnTT 信号自动通知 SceneChanges
 			}
 		}
+		ImGui::Separator();
+		if (ImGui::MenuItem("Save Scene", "Ctrl+S"))
+			SaveScene(false);
+		if (ImGui::MenuItem("Save Scene As...", "Ctrl+Shift+S"))
+			SaveScene(true);
+		if (ImGui::MenuItem("Unload Scene", nullptr, false, canUnload))
+			UnloadScene();
 
 		ImGui::EndPopup();
 	}
