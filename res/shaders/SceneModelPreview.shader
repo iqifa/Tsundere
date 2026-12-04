@@ -57,21 +57,21 @@ layout(location = 1) out vec2 MotionVector;
 
 layout(std140, binding = 1) uniform PerFrame_Geometry
 {
-    vec4 lightDir;
-    vec4 lightColor;
+    vec4  lightDir;
+    vec4  lightColor;
     float ambientStrength;
-    float _pad0;
-    float _pad1;
-    float _pad2;
-    vec4 viewPos;
-    mat4 u_LightViewProj;
-    int hasNormalMap;
-    int u_ShadowMapEnabled;
-    vec2 u_ShadowMapSize;
+    float u_IBLIntensity;
+    float u_IBLMaxLod;
+    float u_IBLDiffuseWeight;
+    vec4  viewPos;
+    mat4  u_LightViewProj;
+    int   hasNormalMap;
+    int   u_ShadowMapEnabled;
+    vec2  u_ShadowMapSize;
     float u_LightSize;
-    int _pad3;
-    int _pad4;
-    int _pad5;
+    float u_IBLSpecularWeight;
+    int   _pad4;
+    int   _pad5;
 };
 
 layout(std140, binding = 3) uniform MaterialParams
@@ -79,14 +79,44 @@ layout(std140, binding = 3) uniform MaterialParams
     vec4 u_BaseColor;
 };
 
-layout(binding = 16) uniform sampler2D u_AO;
+layout(binding = 16) uniform sampler2D   u_AO;
+layout(binding = 17) uniform samplerCube u_IBLPrefilter;
+layout(binding = 18) uniform samplerCube u_IBLIrradiance;
+layout(binding = 19) uniform sampler2D   u_IBLBrdfLUT;
+
+vec3 EvalPreviewIBL(Surface s, float roughness, float ao)
+{
+    float NdotV = max(dot(s.N, s.V), 0.001);
+    float r = clamp(roughness, 0.0, 1.0);
+    vec3 R = reflect(-s.V, s.N);
+
+    vec3 irradiance = textureLod(u_IBLIrradiance, s.N, 0.0).rgb;
+    vec3 prefiltered = textureLod(u_IBLPrefilter, R, r * u_IBLMaxLod).rgb;
+    vec2 brdf = textureLod(u_IBLBrdfLUT, vec2(NdotV, r), 0.0).rg;
+
+    // Fdez-Aguera 2019 multiscatter IBL energy compensation
+    vec3 FssEss = s.specularColor * brdf.x + brdf.y;
+    float Ess = brdf.x + brdf.y;
+    float Ems = max(1.0 - Ess, 0.0);
+    vec3 Favg = s.specularColor + (1.0 - s.specularColor) * (1.0 / 21.0);
+    vec3 Fms = FssEss * Favg / max(vec3(1.0) - Favg * Ems, vec3(1e-6));
+    vec3 FmsEms = Fms * Ems;
+
+    vec3 kD = s.diffuseColor * max(vec3(1.0) - FssEss - FmsEms, vec3(0.0));
+    vec3 diffuse = kD * irradiance * u_IBLDiffuseWeight * ao;
+    float specAO = clamp(pow(NdotV + ao, exp2(-16.0 * r - 1.0)) - 1.0 + ao, 0.0, 1.0);
+    vec3 specular = (prefiltered * FssEss + irradiance * FmsEms) * u_IBLSpecularWeight * specAO;
+    return (diffuse + specular) * u_IBLIntensity;
+}
 
 void main()
 {
     ivec2 aoCoord = clamp(ivec2(gl_FragCoord.xy), ivec2(0), textureSize(u_AO, 0) - 1);
     float ao = texelFetch(u_AO, aoCoord, 0).r;
     Surface surf = MakePBRSurface(v_WorldPos,v_Normal,viewPos.xyz-v_WorldPos,u_BaseColor.rgb,0.0);
-    vec3 color = EvaluateAmbient(surf,lightColor.rgb*ambientStrength) * ao;
+    vec3 color = u_IBLIntensity > 0.0
+        ? EvalPreviewIBL(surf, 0.5, ao)
+        : EvaluateAmbient(surf,lightColor.rgb*ambientStrength) * ao;
     for (int i=0;i<localLights.length();++i)
         color += PBREvaluateLight(localLights[i],surf,0.5);
     FragColor = vec4(color, 1.0);

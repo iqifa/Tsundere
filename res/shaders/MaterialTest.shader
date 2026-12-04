@@ -102,15 +102,22 @@ vec3 EvalMaterialIBL(Surface s, float roughness)
     float NdotV = max(dot(s.N, s.V), 0.001);
     float r = clamp(roughness, 0.0, 1.0);
     vec3 R = reflect(-s.V, s.N);
-    vec3 F = s.specularColor + (max(vec3(1.0 - r), s.specularColor) - s.specularColor) * pow(clamp(1.0 - NdotV, 0.0, 1.0), 5.0);
-    vec3 kD = 1.0 - F;
 
     vec3 irradiance = textureLod(u_IBLIrradiance, s.N, 0.0).rgb;
-    vec3 diffuse = kD * s.diffuseColor * irradiance * u_IBLDiffuseWeight;
-
     vec3 prefiltered = textureLod(u_IBLPrefilter, R, r * u_IBLMaxLod).rgb;
     vec2 brdf = textureLod(u_IBLBrdfLUT, vec2(NdotV, r), 0.0).rg;
-    vec3 specular = prefiltered * (F * brdf.x + brdf.y) * u_IBLSpecularWeight;
+
+    // Fdez-Aguera 2019 multiscatter IBL energy compensation
+    vec3 FssEss = s.specularColor * brdf.x + brdf.y;
+    float Ess = brdf.x + brdf.y;
+    float Ems = max(1.0 - Ess, 0.0);
+    vec3 Favg = s.specularColor + (1.0 - s.specularColor) * (1.0 / 21.0);
+    vec3 Fms = FssEss * Favg / max(vec3(1.0) - Favg * Ems, vec3(1e-6));
+    vec3 FmsEms = Fms * Ems;
+
+    vec3 kD = s.diffuseColor * max(vec3(1.0) - FssEss - FmsEms, vec3(0.0));
+    vec3 diffuse = kD * irradiance * u_IBLDiffuseWeight;
+    vec3 specular = (prefiltered * FssEss + irradiance * FmsEms) * u_IBLSpecularWeight;
     return (diffuse + specular) * u_IBLIntensity;
 }
 

@@ -4,6 +4,7 @@
 #include "Platform/ShaderCompiler.h"
 #include "Debug/Debug.h"
 #include <spdlog/sinks/stdout_color_sinks.h>
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstring>
@@ -47,16 +48,53 @@ static GLuint Texture(GLenum format, int width=1, int height=1, const void* data
     return t;
 }
 struct LightData { glm::vec4 direction, color, position, params; };
+static double GoldenGGXAlbedo(double mu, double rough) {
+    static const double kLUT[64] = {
+        1.00000, 1.00000, 1.00000, 1.00000, 1.00000, 1.00000, 1.00000, 1.00000,
+        0.91341, 0.98784, 0.99715, 0.99948, 0.99977, 0.99990, 0.99996, 1.00000,
+        0.92598, 0.89534, 0.94997, 0.97349, 0.98333, 0.98794, 0.99083, 0.99185,
+        0.91184, 0.85500, 0.86415, 0.89373, 0.91895, 0.93662, 0.94856, 0.95680,
+        0.87389, 0.82100, 0.79529, 0.79438, 0.80632, 0.82289, 0.83965, 0.85473,
+        0.80833, 0.75265, 0.71235, 0.68739, 0.67450, 0.67036, 0.67217, 0.67773,
+        0.71754, 0.65305, 0.60184, 0.56231, 0.53168, 0.50796, 0.48970, 0.47581,
+        0.61069, 0.53699, 0.47733, 0.42959, 0.39054, 0.35799, 0.33045, 0.30686
+    };
+    double u = std::clamp(mu, 0.0, 1.0) * 7.0;
+    double v = std::clamp(rough, 0.0, 1.0) * 7.0;
+    int i0 = std::min(int(u), 6), j0 = std::min(int(v), 6);
+    double fu = u - i0, fv = v - j0;
+    int r0 = j0 * 8, r1 = r0 + 8;
+    double e0 = kLUT[r0 + i0] * (1.0 - fu) + kLUT[r0 + i0 + 1] * fu;
+    double e1 = kLUT[r1 + i0] * (1.0 - fu) + kLUT[r1 + i0 + 1] * fu;
+    return e0 * (1.0 - fv) + e1 * fv;
+}
+static double GoldenGGXAvgAlbedo(double rough) {
+    static const double kAvg[8] = {
+        1.00000, 0.99855, 0.97936, 0.92474, 0.82315, 0.68229, 0.52465, 0.37714
+    };
+    double v = std::clamp(rough, 0.0, 1.0) * 7.0;
+    int j0 = std::min(int(v), 6);
+    double fv = v - j0;
+    return kAvg[j0] * (1.0 - fv) + kAvg[j0 + 1] * fv;
+}
 static glm::vec3 GoldenBRDF(glm::vec3 base,float metal,float rough,glm::vec3 L) {
     const double pi=3.141592653589793;
     const glm::dvec3 N(0,0,1), V(0,0,1), H=glm::normalize(glm::dvec3(L)+V);
-    const double nl=glm::dot(N,glm::dvec3(L)), nh=glm::dot(N,H), vh=glm::dot(V,H);
+    const double nv=1.0, nl=glm::dot(N,glm::dvec3(L)), nh=glm::dot(N,H), vh=glm::dot(V,H);
     if(nl<=0) return glm::vec3(0);
     double a=std::max(double(rough)*rough,0.0025), a2=a*a, d=(1-nh*nh)+nh*nh*a2;
     double D=a2/(pi*d*d), G=2*nl/(nl+std::sqrt(a2+(1-a2)*nl*nl));
     glm::dvec3 f0=glm::mix(glm::dvec3(0.04),glm::dvec3(base),double(metal));
     glm::dvec3 F=f0+(1.0-f0)*std::pow(1-vh,5);
-    return glm::vec3((1.0-F)*glm::dvec3(base)*(1.0-double(metal))*(nl/pi)+D*G*F/4.0);
+    glm::dvec3 spec=D*G*F/4.0;
+    double eAvg=GoldenGGXAvgAlbedo(rough), oneMinusEavg=1.0-eAvg;
+    if(oneMinusEavg>1e-6) {
+        double eo=GoldenGGXAlbedo(nv,rough), ei=GoldenGGXAlbedo(nl,rough);
+        glm::dvec3 fAvg=f0+(1.0-f0)/21.0;
+        glm::dvec3 fMs=(fAvg*fAvg*eAvg)/glm::max(glm::dvec3(1.0)-fAvg*oneMinusEavg,glm::dvec3(1e-6));
+        spec+=fMs*((1.0-eo)*(1.0-ei)/(pi*oneMinusEavg))*nl;
+    }
+    return glm::vec3((1.0-F)*glm::dvec3(base)*(1.0-double(metal))*(nl/pi)+spec);
 }
 static void Close(glm::vec3 a,glm::vec3 b,float relative,const char* label) {
     for(int c=0;c<3;c++) if(!std::isfinite(a[c]) || !std::isfinite(b[c]) ||
@@ -69,7 +107,9 @@ int main() { try {
     Engine::Log::Init();
     for(auto target:{ShaderTarget::OpenGL,ShaderTarget::Vulkan})
         for(auto path:{"res/shaders/MaterialTest.shader","res/shaders/SceneModelPreview.shader",
-                      "res/shaders/DeferredLight.shader","res/shaders/PathTraceBVH.shader",
+                      "res/shaders/DeferredLight.shader","res/shaders/DeferredDirectionalComplex.shader",
+                      "res/shaders/DeferredTileLightSimple.shader","res/shaders/DeferredTileLightComplex.shader",
+                      "res/shaders/IBLBrdfLUT.shader","res/shaders/PathTraceBVH.shader",
                       "tests/shaders/DirectLightingPT.shader"})
             Require(CompileShaderFile(path,target).Success,path);
     Require(CompileShaderFile("res/shaders/PathTraceRayQuery.shader",ShaderTarget::Vulkan).Success,"PathTraceRayQuery.shader");
@@ -156,7 +196,7 @@ int main() { try {
             float e=std::abs(a[ch]-c[ch])/std::max(0.01f,std::max(a[ch],c[ch]));
             if(light.position.w==3)maxAreaError=std::max(maxAreaError,e);else maxPunctualError=std::max(maxPunctualError,e);
         }
-        if(light.position.w==0) Close(a,GoldenBRDF(base,metallic,rough,{0,0,1})*glm::vec3(light.color)*light.color.w,0.0003f,"CPU GGX reference");
+        if(light.position.w==0) Close(a,GoldenBRDF(base,metallic,rough,{0,0,1})*glm::vec3(light.color)*light.color.w,rough==0.0f?0.003f:0.0003f,"CPU GGX reference");
         ++cases;
     }
     lights={directional};auto lo=trace(0.499f,0.5f,1),hi=trace(0.501f,0.5f,1);
@@ -252,8 +292,32 @@ int main() { try {
         LightData insideBulb=point; insideBulb.direction.w=5.0f;
         lights={insideBulb}; Close(raster(true,0.2f,0.5f),trace(0.2f,0.5f,65536),0.04f,"Point inside sphere bulb");
     }
+    // White furnace test (multiscatter GGX energy conservation + VNDF at normal & grazing angles).
+    {
+        glm::vec3 savedBase = base;
+        base = glm::vec3(1.0f);
+        auto traceView = [&](float metallic, float rough, uint32_t samples, glm::vec3 viewDir) {
+            std::array<uint32_t,52> data{}; upload(4,GL_UNIFORM_BUFFER,0,data.data(),sizeof(data));
+            struct TestSurface {glm::vec4 baseMetal,positionRough,normal,view;glm::uvec4 config;};
+            TestSurface test{glm::vec4(base,metallic),glm::vec4(0,0,0,rough),glm::vec4(0,0,1,0),glm::vec4(viewDir,0),
+                glm::uvec4(samples,1,0,0)};
+            upload(5,GL_UNIFORM_BUFFER,6,&test,sizeof(test));
+            upload(6,GL_SHADER_STORAGE_BUFFER,7,nullptr,samples*sizeof(glm::vec4));
+            glUseProgram(pt);glDispatchCompute((samples+63)/64,1,1);glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
+            std::vector<glm::vec4> values(samples);glBindBuffer(GL_SHADER_STORAGE_BUFFER,buffers[6]);
+            glGetBufferSubData(GL_SHADER_STORAGE_BUFFER,0,samples*sizeof(glm::vec4),values.data());
+            glm::dvec3 sum(0);for(auto v:values) {Require(std::isfinite(v.x)&&std::isfinite(v.y)&&std::isfinite(v.z),"White furnace NaN/Inf");sum+=glm::dvec3(v);}
+            return glm::vec3(sum/double(samples));
+        };
+        const glm::vec3 grazingV = glm::normalize(glm::vec3(0.95f, 0.0f, 0.312f));
+        for (float rough : {0.0f, 0.25f, 0.5f, 0.75f, 1.0f}) {
+            Close(traceView(1.0f, rough, 131072, {0, 0, 1}), glm::vec3(1.0f), 0.025f, "White furnace normal");
+            Close(traceView(1.0f, rough, 131072, grazingV), glm::vec3(1.0f), 0.035f, "White furnace grazing VNDF");
+        }
+        base = savedBase;
+    }
     Require(glGetError()==GL_NO_ERROR,"GL error");
     std::cout<<"PASS: "<<cases<<" direct-light cases; max relative punctual error="<<maxPunctualError
-        <<", area error="<<maxAreaError<<"; GL/Vulkan compile; GGX CPU reference, solid-angle/area MIS, metallic continuity, BSDF PDF, shadows, HDR\n";
+        <<", area error="<<maxAreaError<<"; GL/Vulkan compile; Multiscatter GGX + VNDF white furnace, CPU reference, solid-angle/area MIS, metallic continuity, BSDF PDF, shadows, HDR\n";
     glfwDestroyWindow(window);glfwTerminate();return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;} }

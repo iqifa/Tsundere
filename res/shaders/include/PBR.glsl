@@ -33,7 +33,47 @@ float PBRMasking(float nx, float a2) {
 vec3 PBRFresnel(vec3 f0, float vh) {
     return f0 + (1.0-f0)*pow(1.0-clamp(vh,0.0,1.0),5.0);
 }
-// BRDF * NdotL, in linear radiometric units. Also used for PT sample weights.
+// Precomputed directional albedo E(mu, roughness) for separable-Smith GGX (8x8 LUT)
+// and its exact hemispherical average E_avg(roughness) = 2 * int_0^1 E(mu, r) * mu dmu.
+// Used for Kulla & Conty 2017 multiple-scattering energy compensation without extra bindings.
+const float kPBRGGXAlbedoLUT[64] = float[64](
+    // r = 0/7
+    1.00000, 1.00000, 1.00000, 1.00000, 1.00000, 1.00000, 1.00000, 1.00000,
+    // r = 1/7
+    0.91341, 0.98784, 0.99715, 0.99948, 0.99977, 0.99990, 0.99996, 1.00000,
+    // r = 2/7
+    0.92598, 0.89534, 0.94997, 0.97349, 0.98333, 0.98794, 0.99083, 0.99185,
+    // r = 3/7
+    0.91184, 0.85500, 0.86415, 0.89373, 0.91895, 0.93662, 0.94856, 0.95680,
+    // r = 4/7
+    0.87389, 0.82100, 0.79529, 0.79438, 0.80632, 0.82289, 0.83965, 0.85473,
+    // r = 5/7
+    0.80833, 0.75265, 0.71235, 0.68739, 0.67450, 0.67036, 0.67217, 0.67773,
+    // r = 6/7
+    0.71754, 0.65305, 0.60184, 0.56231, 0.53168, 0.50796, 0.48970, 0.47581,
+    // r = 7/7
+    0.61069, 0.53699, 0.47733, 0.42959, 0.39054, 0.35799, 0.33045, 0.30686
+);
+const float kPBRGGXAvgAlbedoLUT[8] = float[8](
+    1.00000, 0.99855, 0.97936, 0.92474, 0.82315, 0.68229, 0.52465, 0.37714
+);
+float PBRGGXDirectionalAlbedo(float mu, float roughness) {
+    float u = clamp(mu, 0.0, 1.0) * 7.0;
+    float v = clamp(roughness, 0.0, 1.0) * 7.0;
+    int i0 = min(int(u), 6), j0 = min(int(v), 6);
+    float fu = u - float(i0), fv = v - float(j0);
+    int r0 = j0 * 8, r1 = r0 + 8;
+    float e0 = mix(kPBRGGXAlbedoLUT[r0 + i0], kPBRGGXAlbedoLUT[r0 + i0 + 1], fu);
+    float e1 = mix(kPBRGGXAlbedoLUT[r1 + i0], kPBRGGXAlbedoLUT[r1 + i0 + 1], fu);
+    return mix(e0, e1, fv);
+}
+float PBRGGXAverageAlbedo(float roughness) {
+    float v = clamp(roughness, 0.0, 1.0) * 7.0;
+    int j0 = min(int(v), 6);
+    return mix(kPBRGGXAvgAlbedoLUT[j0], kPBRGGXAvgAlbedoLUT[j0 + 1], v - float(j0));
+}
+// BRDF * NdotL, in linear radiometric units (with Kulla-Conty multiscatter GGX).
+// Also used for PT sample weights.
 vec3 PBRBsdfCos(Surface s, vec3 L, float roughness) {
     float nv = max(dot(s.N,s.V),0.0), nl = max(dot(s.N,L),0.0);
     if (nv <= 0.0 || nl <= 0.0) return vec3(0);
@@ -43,23 +83,46 @@ vec3 PBRBsdfCos(Surface s, vec3 L, float roughness) {
     vec3 F = PBRFresnel(s.specularColor,vh);
     vec3 diffuse = (1.0-F)*s.diffuseColor*(nl/PI);
     vec3 specular = PBRDistribution(nh,a2)*PBRMasking(nv,a2)*PBRMasking(nl,a2)*F / max(4.0*nv,1e-8);
+    float eAvg = PBRGGXAverageAlbedo(roughness);
+    float oneMinusEavg = 1.0 - eAvg;
+    if (oneMinusEavg > 1e-6) {
+        float eo = PBRGGXDirectionalAlbedo(nv, roughness);
+        float ei = PBRGGXDirectionalAlbedo(nl, roughness);
+        vec3 fAvg = s.specularColor + (1.0 - s.specularColor) * (1.0 / 21.0);
+        vec3 fMs = (fAvg * fAvg * eAvg) / max(vec3(1.0) - fAvg * oneMinusEavg, vec3(1e-6));
+        specular += fMs * ((1.0 - eo) * (1.0 - ei) / (PI * oneMinusEavg)) * nl;
+    }
     return diffuse+specular;
 }
+// Heitz 2018 GGX VNDF reflection PDF: D_v(H) / (4 * VdotH) = G1(V) * D(H) / (4 * NdotV).
 float PBRGGXPdf(Surface s, vec3 L, float roughness) {
-    if (dot(s.N,L) <= 0.0 || dot(s.N,s.V) <= 0.0) return 0.0;
+    float nv = dot(s.N,s.V), nl = dot(s.N,L);
+    if (nl <= 0.0 || nv <= 0.0) return 0.0;
     vec3 H = PBRNormalize(s.V+L,s.N);
-    float nh = max(dot(s.N,H),0.0), vh = max(dot(s.V,H),0.0);
-    float a = PBRAlpha(roughness);
-    return vh > 0.0 ? PBRDistribution(nh,a*a)*nh/(4.0*vh) : 0.0;
-}
-bool PBRSampleGGX(Surface s, float roughness, vec2 xi, out vec3 L) {
+    float nh = max(dot(s.N,H),0.0);
     float a = PBRAlpha(roughness), a2 = a*a;
-    float cosTheta = sqrt((1.0-xi.x)/(1.0+(a2-1.0)*xi.x));
-    float sinTheta = sqrt(max(0.0,1.0-cosTheta*cosTheta)), phi = 2.0*PI*xi.y;
+    return PBRDistribution(nh,a2)*PBRMasking(nv,a2)/max(4.0*nv,1e-8);
+}
+// Heitz 2018: "Sampling the GGX Distribution of Visible Normals" (isotropic).
+bool PBRSampleGGX(Surface s, float roughness, vec2 xi, out vec3 L) {
+    float nv = dot(s.N,s.V);
+    if (nv <= 0.0) return false;
+    float a = PBRAlpha(roughness);
     vec3 t,b; BuildLightBasis(s.N,t,b);
-    vec3 H = normalize(t*(sinTheta*cos(phi))+b*(sinTheta*sin(phi))+s.N*cosTheta);
+    vec3 Ve = vec3(dot(s.V,t), dot(s.V,b), nv);
+    vec3 Vh = normalize(vec3(a*Ve.x, a*Ve.y, Ve.z));
+    float lensq = Vh.x*Vh.x + Vh.y*Vh.y;
+    vec3 T1 = lensq > 1e-16 ? vec3(-Vh.y, Vh.x, 0.0)*inversesqrt(lensq) : vec3(1.0, 0.0, 0.0);
+    vec3 T2 = cross(Vh, T1);
+    float r = sqrt(clamp(xi.x, 0.0, 1.0)), phi = 2.0*PI*xi.y;
+    float t1 = r*cos(phi), t2 = r*sin(phi);
+    float scale = 0.5*(1.0 + Vh.z);
+    t2 = (1.0 - scale)*sqrt(max(0.0, 1.0 - t1*t1)) + scale*t2;
+    vec3 Nh = t1*T1 + t2*T2 + sqrt(max(0.0, 1.0 - t1*t1 - t2*t2))*Vh;
+    vec3 Ne = normalize(vec3(a*Nh.x, a*Nh.y, max(0.0, Nh.z)));
+    vec3 H = normalize(t*Ne.x + b*Ne.y + s.N*Ne.z);
     L = reflect(-s.V,H);
-    return dot(s.V,H) > 0.0 && dot(s.N,L) > 0.0 && dot(s.N,s.V) > 0.0;
+    return dot(s.V,H) > 0.0 && dot(s.N,L) > 0.0;
 }
 
 // One sample of an actual emitter. Area lights use uniform area sampling;
