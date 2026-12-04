@@ -201,7 +201,7 @@ public:
             std::vector<entt::entity> entities;
             std::unordered_map<const Engine::Material*, size_t> materialIds;
             for (auto entity : scene.m_Registry.view<Component::ID>()) entities.push_back(entity);
-            out << "# Tsundere Scene File\nVersion: 6\n";
+            out << "# Tsundere Scene File\nVersion: 7\n";
             out << "SceneCamera: " << (currentcamera != nullptr) << '\n';
             if (currentcamera)
             {
@@ -236,6 +236,7 @@ public:
                         out << light->Params.Area.Width << ' ' << light->Params.Area.Height << ' ' << light->Params.Area.Shape << ' ';
                     else
                         for (float value : light->Params.Data) out << value << ' ';
+                    out << light->SourceRadius << ' ';
                 }
                 const auto* camera = registry.try_get<Component::Camera>(entity);
                 out << "\nCamera: " << bool(camera) << ' ';
@@ -294,10 +295,11 @@ public:
                 throw std::runtime_error("Unsupported scene format");
             Field(in, "Version:");
             in >> version;
+            // 7 = Light 增加 SourceRadius（立体角采样半径/太阳角半径）；
             // 6 = 保存编辑器/场景相机（位置、偏航/俯仰角、FOV、近远裁剪面）；
             // 5 = Light 不再存方向（改由 Transform.Rotation 决定）；4 = Tag 增加 Static；3 仍可读取（Static 默认 false）
-            if (version < 3 || version > 6)
-                throw std::runtime_error("Unsupported scene version: " + std::to_string(version) + " (expected 3 to 6)");
+            if (version < 3 || version > 7)
+                throw std::runtime_error("Unsupported scene version: " + std::to_string(version) + " (expected 3 to 7)");
             bool hasSceneCamera = false;
             glm::vec3 camPos(0.0f);
             float camYaw = 90.0f, camPitch = 0.0f;
@@ -365,6 +367,10 @@ public:
                         in >> light.Params.Area.Width >> light.Params.Area.Height >> light.Params.Area.Shape;
                     else
                         for (float& value : light.Params.Data) in >> value;
+                    if (version >= 7)
+                        in >> light.SourceRadius;
+                    else
+                        light.SourceRadius = 0.0f;
                 }
                 Field(in, "Camera:"); in >> present;
                 if (present) ReadVector(in, entity.AddComponent<Component::Camera>().Target);

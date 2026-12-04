@@ -107,12 +107,116 @@ vec3 PBRShadeLightSample(Surface s, LightSample lightSample, float roughness) {
     return PBRBsdfCos(s,lightSample.L,roughness)*lightSample.radiance;
 }
 
-// Area-light NEE combines uniform emitter sampling and GGX sampling with the
-// balance heuristic (one sample of each). Narrow highlights therefore converge
-// without requiring the raster quadrature to land on the tiny specular peak.
+float PBRLightSourceRadius(Light light) {
+    int type = LightType(light);
+    if (type == LIGHT_DIRECTIONAL) return max(light.params.x, 0.0);
+    if (type == LIGHT_POINT || type == LIGHT_SPOT) return max(light.directionAmbient.w, 0.0);
+    return 0.0;
+}
+bool PBRLightHasSolidAngle(Light light) {
+    int type = LightType(light);
+    if (type == LIGHT_AREA) return true;
+    return PBRLightSourceRadius(light) > 0.0;
+}
+vec3 PBRSampleCone(vec3 axis, float oneMinusCosMax, vec2 xi) {
+    float oneMinusCos = xi.x * oneMinusCosMax;
+    float cosTheta = 1.0 - oneMinusCos;
+    float sinTheta = sqrt(max(0.0, oneMinusCos * (2.0 - oneMinusCos)));
+    float phi = 2.0 * PI * xi.y;
+    vec3 t, b;
+    BuildLightBasis(axis, t, b);
+    return normalize(t * (sinTheta * cos(phi)) + b * (sinTheta * sin(phi)) + axis * cosTheta);
+}
+
+// Extended lights combine emitter solid-angle / area sampling and GGX sampling
+// with the balance heuristic (one sample of each). Narrow highlights therefore
+// converge without requiring the raster quadrature to land on the specular peak.
 bool PBRSampleDirectLight(Light light, Surface s, float roughness, vec2 xi, bool specularStrategy,
                          out LightSample lightSample, out float distance) {
-    if (LightType(light) != LIGHT_AREA) return PBRSampleLight(light,s,xi,lightSample,distance);
+    int type = LightType(light);
+    if (type == LIGHT_DIRECTIONAL) {
+        float deg = clamp(PBRLightSourceRadius(light), 0.0, 45.0);
+        if (deg <= 0.0) return specularStrategy ? false : PBRSampleLight(light, s, xi, lightSample, distance);
+        if (light.colorIntensity.a <= 0.0 || dot(light.directionAmbient.xyz, light.directionAmbient.xyz) <= 1e-16)
+            return false;
+        vec3 axis = normalize(-light.directionAmbient.xyz);
+        float halfRad = radians(deg);
+        float sinHalf = sin(0.5 * halfRad);
+        float oneMinusCosMax = 2.0 * sinHalf * sinHalf;
+        float solidAngle = 2.0 * PI * oneMinusCosMax;
+        if (solidAngle <= 1e-20)
+            return specularStrategy ? false : PBRSampleLight(light, s, xi, lightSample, distance);
+        distance = 1e30;
+        if (specularStrategy) {
+            if (!PBRSampleGGX(s, roughness, xi, lightSample.L)) return false;
+            vec3 diff = lightSample.L - axis;
+            if (dot(diff, diff) > 2.0 * oneMinusCosMax) return false;
+        } else {
+            lightSample.L = PBRSampleCone(axis, oneMinusCosMax, xi);
+        }
+        lightSample.diffuseTerm = max(dot(s.N, lightSample.L), 0.0);
+        if (lightSample.diffuseTerm <= 0.0) return false;
+        lightSample.specL = lightSample.L;
+        lightSample.specularTerm = 1.0;
+        float specPdf = PBRGGXPdf(s, lightSample.L, roughness);
+        // Le = LightRadiance / solidAngle; Le / (1/solidAngle + specPdf) = LightRadiance / (1 + solidAngle * specPdf).
+        lightSample.radiance = LightRadiance(light) / max(1.0 + solidAngle * specPdf, 1e-20);
+        return true;
+    }
+    if (type == LIGHT_POINT || type == LIGHT_SPOT) {
+        float sourceRadius = PBRLightSourceRadius(light);
+        if (sourceRadius <= 0.0) return specularStrategy ? false : PBRSampleLight(light, s, xi, lightSample, distance);
+        if (light.colorIntensity.a <= 0.0) return false;
+        vec3 toCenter = light.positionType.xyz - s.P;
+        float dist2 = dot(toCenter, toCenter);
+        float centerDist = sqrt(dist2);
+        if (centerDist <= 1e-5) return false;
+        float atten = DistanceAttenuation(centerDist, light.params.x, light.params.y);
+        if (atten <= 0.0) return false;
+        vec3 spotDir = vec3(0.0);
+        float cosInner = 0.0, cosOuter = 0.0;
+        if (type == LIGHT_SPOT) {
+            if (dot(light.directionAmbient.xyz, light.directionAmbient.xyz) <= 1e-16) return false;
+            spotDir = normalize(light.directionAmbient.xyz);
+            float inner = clamp(light.params.z, 0.0, 89.0);
+            float outer = clamp(light.params.w, inner, 89.0);
+            cosInner = cos(radians(inner));
+            cosOuter = cos(radians(outer));
+        }
+        vec3 axis = toCenter / centerDist;
+        float rEff = min(sourceRadius, centerDist * 0.999);
+        float r2 = rEff * rEff;
+        float sin2Max = min(r2 / dist2, 0.999999);
+        float cosMax = sqrt(max(0.0, 1.0 - sin2Max));
+        float oneMinusCosMax = sin2Max / (1.0 + cosMax);
+        float solidAngle = 2.0 * PI * oneMinusCosMax;
+        if (solidAngle <= 1e-20)
+            return specularStrategy ? false : PBRSampleLight(light, s, xi, lightSample, distance);
+        if (specularStrategy) {
+            if (!PBRSampleGGX(s, roughness, xi, lightSample.L)) return false;
+            vec3 diff = lightSample.L - axis;
+            if (dot(diff, diff) > 2.0 * oneMinusCosMax) return false;
+        } else {
+            lightSample.L = PBRSampleCone(axis, oneMinusCosMax, xi);
+        }
+        lightSample.diffuseTerm = max(dot(s.N, lightSample.L), 0.0);
+        if (lightSample.diffuseTerm <= 0.0) return false;
+        float coneFactor = 1.0;
+        if (type == LIGHT_SPOT) {
+            float theta = dot(-lightSample.L, spotDir);
+            coneFactor = cosInner - cosOuter > 1e-6 ? smoothstep(cosOuter, cosInner, theta) : step(cosOuter, theta);
+            if (coneFactor <= 0.0) return false;
+        }
+        float b = dot(toCenter, lightSample.L);
+        float disc = max(0.0, b * b - (dist2 - r2));
+        distance = max(b - sqrt(disc), 1e-5);
+        lightSample.specL = lightSample.L;
+        lightSample.specularTerm = 1.0;
+        float specPdf = PBRGGXPdf(s, lightSample.L, roughness);
+        lightSample.radiance = LightRadiance(light) * (atten * coneFactor) / max(1.0 + solidAngle * specPdf, 1e-20);
+        return true;
+    }
+    if (type != LIGHT_AREA) return specularStrategy ? false : PBRSampleLight(light,s,xi,lightSample,distance);
     bool disk = int(light.params.z+0.5) == AREA_SHAPE_DISK;
     if (light.colorIntensity.a <= 0.0 || light.params.x <= 0.0 || (!disk && light.params.y <= 0.0) ||
         dot(light.directionAmbient.xyz,light.directionAmbient.xyz) <= 1e-16) return false;
@@ -148,13 +252,14 @@ vec2 PBRAreaSample(uint index) {
                 float(bitfieldReverse(index))*2.3283064365386963e-10);
 }
 vec3 PBREvaluateLight(Light light, Surface s, float roughness) {
-    uint count = LightType(light) == LIGHT_AREA ? PBR_AREA_SAMPLES : 1u;
+    bool extended = PBRLightHasSolidAngle(light);
+    uint count = extended ? PBR_AREA_SAMPLES : 1u;
     vec3 result = vec3(0);
     for (uint i=0u;i<count;++i) {
         LightSample lightSample; float distance;
         if (PBRSampleDirectLight(light,s,roughness,PBRAreaSample(i),false,lightSample,distance))
             result += PBRShadeLightSample(s,lightSample,roughness);
-        if (LightType(light) == LIGHT_AREA && PBRSampleDirectLight(light,s,roughness,PBRAreaSample(i),true,lightSample,distance))
+        if (extended && PBRSampleDirectLight(light,s,roughness,PBRAreaSample(i),true,lightSample,distance))
             result += PBRShadeLightSample(s,lightSample,roughness);
     }
     return result/float(count);

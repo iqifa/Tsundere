@@ -14,13 +14,14 @@
 #define AREA_SHAPE_DISK   1
 
 #define PI         3.14159265
-// Must match DeferredLightPass::GPULight member order (std430).
+// Must match LocalLightData / DeferredGPULight / PathTracing::GPULight (std430, 64 bytes).
 struct Light
 {
-    vec4 directionAmbient;  // xyz = direction, w = ambient
+    vec4 directionAmbient;  // xyz = direction, w = Directional: ambient / Point & Spot: sourceRadius
     vec4 colorIntensity;    // rgb = color,     a = intensity
     vec4 positionType;      // xyz = position,  w = type
-    vec4 params;            // Point: radius, falloff / Spot: radius, falloff, innerDeg, outerDeg
+    vec4 params;            // Directional: angularRadiusDeg
+                            // Point: radius, falloff / Spot: radius, falloff, innerDeg, outerDeg
                             // Area: width, height, shape (rect: full size, disk: width = diameter)
 };
 

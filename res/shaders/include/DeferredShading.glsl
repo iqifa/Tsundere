@@ -98,7 +98,8 @@ vec3 PBRSubsurfaceContribution(Light light, Surface s, float roughness)
 
 vec3 EvaluateClearCoatLight(Light light, Surface s, float roughness)
 {
-    uint count = LightType(light) == LIGHT_AREA ? PBR_AREA_SAMPLES : 1u;
+    bool extended = PBRLightHasSolidAngle(light);
+    uint count = extended ? PBR_AREA_SAMPLES : 1u;
     vec3 result = vec3(0.0);
     for (uint i = 0u; i < count; ++i)
     {
@@ -106,7 +107,7 @@ vec3 EvaluateClearCoatLight(Light light, Surface s, float roughness)
         float dist;
         if (PBRSampleDirectLight(light, s, roughness, PBRAreaSample(i), false, ls, dist))
             result += PBRClearCoatBsdfCos(s, ls.L, roughness) * ls.radiance;
-        if (LightType(light) == LIGHT_AREA &&
+        if (extended &&
             PBRSampleDirectLight(light, s, roughness, PBRAreaSample(i), true, ls, dist))
             result += PBRClearCoatBsdfCos(s, ls.L, roughness) * ls.radiance;
     }

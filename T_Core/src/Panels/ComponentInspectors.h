@@ -96,7 +96,7 @@ inline void RenderLightInspector(Entity& entity)
 			~NotifyOnChange()
 			{
 				if (before.type != after.type || before.Color != after.Color || before.Intensity != after.Intensity ||
-					before.Ambient != after.Ambient ||
+					before.Ambient != after.Ambient || before.SourceRadius != after.SourceRadius ||
 					std::memcmp(before.Params.Data, after.Params.Data, sizeof(before.Params.Data)) != 0)
 					SceneChanges::Notify(SceneChanges::Category::Lights);
 			}
@@ -145,6 +145,13 @@ inline void RenderLightInspector(Entity& entity)
 			ImGui::NextColumn();
 			ImGui::DragFloat("##lAmbient", &light.Ambient, 0.01f, 0.0f, 1.0f);
 			ImGui::NextColumn();
+
+			ImGui::Text("Angular Radius");
+			ImGui::NextColumn();
+			ImGui::DragFloat("##lSourceRadius", &light.SourceRadius, 0.05f, 0.0f, 45.0f, "%.2f deg");
+			if (ImGui::IsItemHovered())
+				ImGui::SetTooltip("Sun disk half-angle for solid-angle soft shadows (0 = sharp, real sun ~0.265 deg)");
+			ImGui::NextColumn();
 			break;
 
 		case LightType::Point:
@@ -156,6 +163,13 @@ inline void RenderLightInspector(Entity& entity)
 			ImGui::Text("Falloff");
 			ImGui::NextColumn();
 			ImGui::DragFloat("##lFalloff", &light.Params.Attenuation.Falloff, 0.05f, 0.1f, 8.0f);
+			ImGui::NextColumn();
+
+			ImGui::Text("Source Radius");
+			ImGui::NextColumn();
+			ImGui::DragFloat("##lSourceRadius", &light.SourceRadius, 0.02f, 0.0f, 20.0f);
+			if (ImGui::IsItemHovered())
+				ImGui::SetTooltip("Physical sphere bulb radius for solid-angle soft shadows (0 = punctual)");
 			ImGui::NextColumn();
 			break;
 
@@ -180,6 +194,13 @@ inline void RenderLightInspector(Entity& entity)
 			ImGui::Text("Outer Angle");
 			ImGui::NextColumn();
 			ImGui::DragFloat("##lOuter", &spot.OuterAngle, 0.1f, spot.InnerAngle, 89.0f);
+			ImGui::NextColumn();
+
+			ImGui::Text("Source Radius");
+			ImGui::NextColumn();
+			ImGui::DragFloat("##lSourceRadius", &light.SourceRadius, 0.02f, 0.0f, 20.0f);
+			if (ImGui::IsItemHovered())
+				ImGui::SetTooltip("Physical sphere bulb radius for solid-angle soft shadows (0 = punctual)");
 			ImGui::NextColumn();
 			break;
 		}
@@ -364,7 +385,7 @@ inline void RenderMeshRenderInspector(Entity& entity)
 inline void AddLightComponent(Entity& entity)
 {
 	if (!entity.HasComponent<Light>())
-		entity.AddComponent<Light>();
+		entity.AddComponent<Light>().ResetParams();
 	else
 		Warn_Core("Component Light already exists");
 }

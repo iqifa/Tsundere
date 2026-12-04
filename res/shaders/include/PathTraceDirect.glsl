@@ -6,7 +6,7 @@ vec3 PT_DirectLighting(PTSurface s, PTMaterial m, vec3 V, inout uint rng, bool t
     vec3 result = vec3(0);
     for (uint i=0u;i<u_Config.x;++i) {
         Light light = u_Lights[i];
-        uint strategies = LightType(light) == LIGHT_AREA ? 2u : 1u;
+        uint strategies = PBRLightHasSolidAngle(light) ? 2u : 1u;
         for (uint strategy=0u;strategy<strategies;++strategy) {
             vec2 xi = vec2(0.5);
             if (strategies == 2u) xi = vec2(PT_Rand(rng),PT_Rand(rng));

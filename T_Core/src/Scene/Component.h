@@ -138,6 +138,10 @@ namespace Component
 
 		// 方向不存在组件里，由 Transform.Rotation 决定，见 LightDirection()。
 		float Ambient = 0.1f;
+		// 光源物理尺寸（立体角采样，0 = 理想点光/平行光硬阴影）：
+		//   Point / Spot : 球形灯头半径（世界单位）
+		//   Directional  : 圆盘太阳角半径（角度，如真实太阳约 0.265°）
+		float SourceRadius = 0.0f;
 
 
 		// Only one union member may carry a default initializer; otherwise the
@@ -171,15 +175,19 @@ namespace Component
 			{
 			case LightType::Point:
 				Params.Attenuation = { 5.0f, 1.0f, { 0.0f, 0.0f } };
+				SourceRadius = 0.2f;
 				break;
 			case LightType::Spot:
 				Params.Spot = { 5.0f, 1.0f, 15.0f, 30.0f };
+				SourceRadius = 0.2f;
 				break;
 			case LightType::Area:
 				Params.Area = { 1.0f, 1.0f, 0u, 0.0f };
+				SourceRadius = 0.0f;
 				break;
 			default:
 				Params.Data[0] = Params.Data[1] = Params.Data[2] = Params.Data[3] = 0.0f;
+				SourceRadius = 0.5f;
 				break;
 			}
 		}

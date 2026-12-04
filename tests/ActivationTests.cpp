@@ -33,7 +33,7 @@ int main()
     child.GetComponent<Component::Transform>().Position = {1, 2, 3};
     auto lights = GatherLocalLights(scene);
     assert(lights.size() == 1 && lights[0].positionType == glm::vec4(1, 2, 3, 1));
-    assert(lights[0].colorIntensity.w == 3 && lights[0].params.x == 5);
+    assert(lights[0].colorIntensity.w == 3 && lights[0].params.x == 5 && lights[0].directionAmbient.w == 0.2f);
     parent.GetComponent<Component::Tag>().Active = false;
     assert(GatherLocalLights(scene).empty());
     parent.GetComponent<Component::Tag>().Active = true;
@@ -43,7 +43,7 @@ int main()
     local.Params.Spot.OuterAngle = 28;
     lights = GatherLocalLights(scene);
     assert(lights.size() == 1 && lights[0].positionType.w == 2);
-    assert(lights[0].params.z == 12 && lights[0].params.w == 28);
+    assert(lights[0].params.z == 12 && lights[0].params.w == 28 && lights[0].directionAmbient.w == 0.2f);
     // Direction follows Transform rotation: zero rotation points along local -Y.
     {
         const auto approx = [](glm::vec3 a, glm::vec3 b) { return glm::length(a - b) < 1e-4f; };
@@ -74,10 +74,11 @@ int main()
     assert(GatherLocalLights(scene).empty());
     child.GetComponent<Component::Tag>().Active = true;
     local.type = Component::Light::LightType::Directional;
+    local.ResetParams();
     local.Ambient = 0.25f;
     assert(GatherLocalLights(scene).empty());
     lights = GatherLocalLights(scene, true);
-    assert(lights.size() == 1 && lights[0].positionType.w == 0 && lights[0].directionAmbient.w == 0.25f);
+    assert(lights.size() == 1 && lights[0].positionType.w == 0 && lights[0].directionAmbient.w == 0.25f && lights[0].params.x == 0.5f);
     parent.GetComponent<Component::Tag>().Active = false;
     assert(GatherLocalLights(scene, true).empty());
     parent.GetComponent<Component::Tag>().Active = true;
@@ -237,13 +238,13 @@ int main()
         std::ofstream file(target);
         file << text.str();
     };
-    // Version 3 files (no Static / SceneCamera fields) still load, with Static = false.
+    // Version 3 files (no Static / SceneCamera / SourceRadius fields) still load, with Static = false.
     const std::string v3Path = "build/activation-tests/v3.tscene";
     rewrite(v3Path, [](std::string& line) {
         if (line.rfind("Static:", 0) == 0) return false;
         if (line.rfind("SceneCamera:", 0) == 0 || line.rfind("CameraPosition:", 0) == 0 ||
             line.rfind("CameraYawPitch:", 0) == 0 || line.rfind("CameraProjection:", 0) == 0) return false;
-        if (line == "Version: 6") line = "Version: 3";
+        if (line == "Version: 7") line = "Version: 3";
         return true;
     });
     {
@@ -253,20 +254,24 @@ int main()
         for (auto id : v3.m_Registry.view<Component::Tag>())
             assert(!v3.m_Registry.get<Component::Tag>(id).Static);
     }
-    // Version 4 lights stored a direction vector; loading moves it into Transform rotation.
+    // Version 4 lights stored a direction vector and no SourceRadius; loading moves direction into Transform rotation.
     {
         Scene lit;
         auto lamp = lit.CreateEntity("Lamp");
         auto& spot = lamp.AddComponent<Component::Light>();
         spot.type = Component::Light::LightType::Spot;
         spot.ResetParams();
+        spot.SourceRadius = 0.35f;
         lamp.GetComponent<Component::Transform>().Rotation = {0.4f, 0.0f, 0.0f};
         const std::string litPath = "build/activation-tests/lit.tscene";
         assert(SceneSerializer::Save(lit, litPath, error));
         Scene roundTrip;
         assert(SceneSerializer::Load(roundTrip, litPath, error));
         for (auto [id, t, l] : roundTrip.m_Registry.view<Component::Transform, Component::Light>().each())
+        {
             assert(t.Rotation == glm::vec3(0.4f, 0.0f, 0.0f));
+            assert(std::abs(l.SourceRadius - 0.35f) < 1e-5f);
+        }
         const std::string v4Path = "build/activation-tests/v4-light.tscene";
         std::ifstream saved(litPath);
         std::ostringstream text;
@@ -275,12 +280,14 @@ int main()
             if (line.rfind("SceneCamera:", 0) == 0 || line.rfind("CameraPosition:", 0) == 0 ||
                 line.rfind("CameraYawPitch:", 0) == 0 || line.rfind("CameraProjection:", 0) == 0)
                 continue;
-            if (line == "Version: 6") line = "Version: 4";
+            if (line == "Version: 7") line = "Version: 4";
             if (line.rfind("Light: 1 ", 0) == 0)
             {
                 std::istringstream tokens(line);
                 std::vector<std::string> parts;
                 for (std::string token; tokens >> token; ) parts.push_back(token);
+                // Strip trailing SourceRadius (added in version 7), then insert legacy direction vector.
+                parts.pop_back();
                 // "Light:" present type r g b | direction | intensity ambient params...
                 parts.insert(parts.begin() + 6, {"0.6", "-0.8", "0"});
                 line.clear();
@@ -297,6 +304,7 @@ int main()
         {
             ++lampCount;
             assert(l.type == Component::Light::LightType::Spot && l.Params.Spot.OuterAngle == spot.Params.Spot.OuterAngle);
+            assert(l.SourceRadius == 0.0f);
             assert(glm::length(Component::LightDirection(t) - glm::vec3(0.6f, -0.8f, 0.0f)) < 1e-4f);
         }
         assert(lampCount == 1);
@@ -307,12 +315,12 @@ int main()
         if (line.rfind("Active:", 0) == 0 || line.rfind("Static:", 0) == 0) return false;
         if (line.rfind("SceneCamera:", 0) == 0 || line.rfind("CameraPosition:", 0) == 0 ||
             line.rfind("CameraYawPitch:", 0) == 0 || line.rfind("CameraProjection:", 0) == 0) return false;
-        if (line == "Version: 6") line = "Version: 2";
+        if (line == "Version: 7") line = "Version: 2";
         return true;
     });
     const auto revision = loaded.Revision;
     assert(!SceneSerializer::Load(loaded, legacyPath, error));
-    assert(error == "Unsupported scene version: 2 (expected 3 to 6)");
+    assert(error == "Unsupported scene version: 2 (expected 3 to 7)");
     assert(loaded.Revision == revision);
     assert(loaded.m_Registry.view<Component::Tag>().size() == 2);
     for (auto id : loaded.m_Registry.view<Component::Tag>()) assert(!loaded.IsActive(id));

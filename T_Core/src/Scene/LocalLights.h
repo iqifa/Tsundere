@@ -19,13 +19,26 @@ inline std::vector<LocalLightData> GatherLocalLights(const Scene& scene, bool in
     {
         using Type = Component::Light::LightType;
         if (!scene.IsActive(id) || (!includeDirectional && light.type == Type::Directional)) continue;
-        result.push_back({ {Component::LightDirection(transform), light.Ambient}, {light.Color, light.Intensity},
-            {transform.Position, static_cast<float>(light.type)},
-            {light.Params.Data[0], light.Params.Data[1], light.Params.Data[2], light.Params.Data[3]} });
-        // Shape is stored as uint32_t in the component union, not float bits.
-        if (light.type == Type::Area)
-            result.back().params = {light.Params.Area.Width, light.Params.Area.Height,
-                static_cast<float>(light.Params.Area.Shape), 0.0f};
+        // Pack SourceRadius into unused slots without changing the 64-byte Light ABI:
+        //   Directional : directionAmbient.w = Ambient,      params.x = AngularRadius (deg)
+        //   Point       : directionAmbient.w = SourceRadius, params   = (range, falloff, 0, 0)
+        //   Spot        : directionAmbient.w = SourceRadius, params   = (range, falloff, innerDeg, outerDeg)
+        //   Area        : directionAmbient.w = 0,            params   = (width, height, shape, 0)
+        const float sourceRadius = light.SourceRadius > 0.0f ? light.SourceRadius : 0.0f;
+        const float dirW = light.type == Type::Directional ? light.Ambient
+                         : (light.type == Type::Point || light.type == Type::Spot) ? sourceRadius
+                         : 0.0f;
+        glm::vec4 params{ light.Params.Data[0], light.Params.Data[1], light.Params.Data[2], light.Params.Data[3] };
+        if (light.type == Type::Directional)
+            params = { sourceRadius, 0.0f, 0.0f, 0.0f };
+        else if (light.type == Type::Point)
+            params = { light.Params.Attenuation.Radius, light.Params.Attenuation.Falloff, 0.0f, 0.0f };
+        else if (light.type == Type::Area)
+            params = { light.Params.Area.Width, light.Params.Area.Height,
+                static_cast<float>(light.Params.Area.Shape), 0.0f };
+
+        result.push_back({ {Component::LightDirection(transform), dirW}, {light.Color, light.Intensity},
+            {transform.Position, static_cast<float>(light.type)}, params });
     }
     return result;
 }

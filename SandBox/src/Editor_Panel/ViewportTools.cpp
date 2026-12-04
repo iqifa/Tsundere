@@ -169,13 +169,20 @@ namespace
 
 		case Type::Point:
 		{
-			const float radius = light.Params.Attenuation.Radius;
-			if (radius <= 0.0f)
-				break;
 			const glm::vec3 x(1, 0, 0), y(0, 1, 0), z(0, 0, 1);
-			DrawWorldCircle(draw, viewport, position, x, y, radius, color, 1.5f);
-			DrawWorldCircle(draw, viewport, position, y, z, radius, color, 1.5f);
-			DrawWorldCircle(draw, viewport, position, z, x, radius, color, 1.5f);
+			const float radius = light.Params.Attenuation.Radius;
+			if (radius > 0.0f)
+			{
+				DrawWorldCircle(draw, viewport, position, x, y, radius, color, 1.5f);
+				DrawWorldCircle(draw, viewport, position, y, z, radius, color, 1.5f);
+				DrawWorldCircle(draw, viewport, position, z, x, radius, color, 1.5f);
+			}
+			if (light.SourceRadius > 0.0f)
+			{
+				DrawWorldCircle(draw, viewport, position, x, y, light.SourceRadius, faint, 1.0f);
+				DrawWorldCircle(draw, viewport, position, y, z, light.SourceRadius, faint, 1.0f);
+				DrawWorldCircle(draw, viewport, position, z, x, light.SourceRadius, faint, 1.0f);
+			}
 			break;
 		}
 
@@ -199,6 +206,13 @@ namespace
 			if (light.Params.Spot.InnerAngle > 0.0f && light.Params.Spot.InnerAngle < light.Params.Spot.OuterAngle)
 				cone(light.Params.Spot.InnerAngle, faint, 1.0f, false);
 			DrawWorldLine(draw, viewport, position, position + dir * range, faint, 1.0f);
+			if (light.SourceRadius > 0.0f)
+			{
+				const glm::vec3 x(1, 0, 0), y(0, 1, 0), z(0, 0, 1);
+				DrawWorldCircle(draw, viewport, position, x, y, light.SourceRadius, faint, 1.0f);
+				DrawWorldCircle(draw, viewport, position, y, z, light.SourceRadius, faint, 1.0f);
+				DrawWorldCircle(draw, viewport, position, z, x, light.SourceRadius, faint, 1.0f);
+			}
 			break;
 		}
 

@@ -173,6 +173,7 @@ PTDirtyValidator::Baseline PTDirtyValidator::Capture(const Scene& scene) const
 		h.Value(light.Color);
 		h.Value(light.Intensity);
 		h.Value(light.Ambient);
+		h.Value(light.SourceRadius);
 		h.Value(light.Params.Data);
 		b.lights[static_cast<uint32_t>(entity)] = h.value;
 	}

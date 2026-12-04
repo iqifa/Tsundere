@@ -69,8 +69,10 @@ int main() { try {
     Engine::Log::Init();
     for(auto target:{ShaderTarget::OpenGL,ShaderTarget::Vulkan})
         for(auto path:{"res/shaders/MaterialTest.shader","res/shaders/SceneModelPreview.shader",
-                      "res/shaders/DeferredLight.shader","tests/shaders/DirectLightingPT.shader"})
+                      "res/shaders/DeferredLight.shader","res/shaders/PathTraceBVH.shader",
+                      "tests/shaders/DirectLightingPT.shader"})
             Require(CompileShaderFile(path,target).Success,path);
+    Require(CompileShaderFile("res/shaders/PathTraceRayQuery.shader",ShaderTarget::Vulkan).Success,"PathTraceRayQuery.shader");
     Require(glfwInit(),"GLFW");glfwWindowHint(GLFW_VISIBLE,GLFW_FALSE);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR,4);glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR,5);
     auto window=glfwCreateWindow(4,4,"lighting test",nullptr,nullptr);Require(window,"GL context");
@@ -186,8 +188,72 @@ int main() { try {
     lights={directional};lights[0].color.w=100;
     GLuint hdr=Texture(GL_RGBA16F);glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,hdr,0);
     auto bright=raster(true,0,0.5f);Require(bright.x>1,"Forward HDR clipped");Close(bright,trace(0,0.5f,1),0.001f,"Forward HDR precision");
+    // Restore RGBA32F FBO target for solid-angle light consistency tests.
+    glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,color,0);
+    LightData sunDisk=directional; sunDisk.params.x=5.0f;
+    LightData spherePoint=point; spherePoint.position={0.2f,0.1f,2,1}; spherePoint.direction.w=0.4f;
+    LightData sphereSpot=spot; sphereSpot.position={0.2f,0.1f,2,2}; sphereSpot.direction.w=0.35f;
+    for(auto light:{sunDisk,spherePoint,sphereSpot})
+    for(float rough:{0.0f,0.2f,0.5f,1.0f})
+    for(float metallic:{0.0f,0.5f,1.0f}) {
+        lights={light};
+        auto a=raster(true,metallic,rough),b=raster(false,metallic,rough);
+        auto c=trace(metallic,rough,65536);
+        Close(a,b,0.0001f,"Solid-angle forward/deferred");
+        Close(a,c,0.04f,"Solid-angle raster/PT direct");
+        ++cases;
+    }
+    // Independent CPU solid-angle reference integral for an off-axis sphere point light (grazing specular edge).
+    {
+        LightData grazingSphere=point; grazingSphere.direction.w=0.4f;
+        lights={grazingSphere};
+        const glm::dvec3 center(0.4, 0.2, 2.0);
+        const double d = glm::length(center), r = 0.4;
+        const glm::dvec3 axis = center / d;
+        const double sin2Max = (r * r) / (d * d);
+        const double cosMax = std::sqrt(1.0 - sin2Max);
+        const double oneMinusCosMax = sin2Max / (1.0 + cosMax);
+        const double f = std::max(0.0, 1.0 - std::pow(d / 8.0, 4.0));
+        const double atten = std::pow((f * f) / (d * d + 1.0), 2.0);
+        const glm::dvec3 baseRad = glm::dvec3(1.0, 0.7, 0.3) * 2.0 * atten;
+        const glm::dvec3 ref = std::abs(axis.y) < 0.999 ? glm::dvec3(0, 1, 0) : glm::dvec3(1, 0, 0);
+        const glm::dvec3 tAxis = glm::normalize(glm::cross(ref, axis));
+        const glm::dvec3 bAxis = glm::cross(axis, tAxis);
+        for (float rough : {0.0f, 0.3f}) {
+            glm::dvec3 cpuRef(0);
+            const int nTheta = 128, nPhi = 128;
+            for (int it = 0; it < nTheta; ++it) {
+                const double u = (it + 0.5) / nTheta;
+                const double omc = u * oneMinusCosMax;
+                const double cosT = 1.0 - omc;
+                const double sinT = std::sqrt(std::max(0.0, omc * (2.0 - omc)));
+                for (int ip = 0; ip < nPhi; ++ip) {
+                    const double phi = 2.0 * 3.141592653589793 * (ip + 0.5) / nPhi;
+                    const glm::dvec3 L = glm::normalize(tAxis * (sinT * std::cos(phi)) + bAxis * (sinT * std::sin(phi)) + axis * cosT);
+                    cpuRef += glm::dvec3(GoldenBRDF(base, 1.0f, rough, glm::vec3(L))) * baseRad;
+                }
+            }
+            cpuRef /= double(nTheta * nPhi);
+            Close(trace(1.0f, rough, 65536), glm::vec3(cpuRef), 0.03f, "Grazing sphere PT vs CPU integral");
+        }
+    }
+    // Small solid-angle limit must converge cleanly to punctual light (no float32 cancellation or double count).
+    {
+        LightData tinySun=directional; tinySun.params.x=0.02f;
+        lights={directional}; auto pDir=trace(0.3f,0.4f,1);
+        lights={tinySun}; Close(trace(0.3f,0.4f,4096),pDir,0.01f,"Tiny sun disk limit");
+        LightData tinyPoint=point; tinyPoint.direction.w=0.002f;
+        lights={point}; auto pPt=trace(0.3f,0.4f,1);
+        lights={tinyPoint}; Close(trace(0.3f,0.4f,4096),pPt,0.01f,"Tiny sphere point limit");
+        LightData tinySpot=spot; tinySpot.direction.w=0.002f;
+        lights={spot}; auto pSp=trace(0.3f,0.4f,1);
+        lights={tinySpot}; Close(trace(0.3f,0.4f,4096),pSp,0.01f,"Tiny sphere spot limit");
+        // Shading point inside bulb (sourceRadius > centerDist) must stay finite and match raster/PT.
+        LightData insideBulb=point; insideBulb.direction.w=5.0f;
+        lights={insideBulb}; Close(raster(true,0.2f,0.5f),trace(0.2f,0.5f,65536),0.04f,"Point inside sphere bulb");
+    }
     Require(glGetError()==GL_NO_ERROR,"GL error");
     std::cout<<"PASS: "<<cases<<" direct-light cases; max relative punctual error="<<maxPunctualError
-        <<", area error="<<maxAreaError<<"; GL/Vulkan compile; GGX CPU reference, area MIS, metallic continuity, BSDF PDF, shadows, HDR\n";
+        <<", area error="<<maxAreaError<<"; GL/Vulkan compile; GGX CPU reference, solid-angle/area MIS, metallic continuity, BSDF PDF, shadows, HDR\n";
     glfwDestroyWindow(window);glfwTerminate();return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;} }
