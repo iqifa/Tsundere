@@ -8,6 +8,12 @@
 #include <limits>
 #include <stdexcept>
 
+bool& EditorWindows::Lightmap()
+{
+    static bool open = false;
+    return open;
+}
+
 bool& EditorWindows::Skybox()
 {
     static bool visible = false;
@@ -179,6 +185,7 @@ namespace Engine
             {
                 ImGui::MenuItem("Console", nullptr, &EditorWindows::Console());
                 ImGui::MenuItem("Shadow Map", nullptr, &EditorWindows::ShadowMap());
+                ImGui::MenuItem("Lightmap", nullptr, &EditorWindows::Lightmap());
                 ImGui::MenuItem("Skybox", nullptr, &EditorWindows::Skybox());
                 ImGui::MenuItem("Render Graph", nullptr, &EditorWindows::RenderGraph());
                 ImGui::MenuItem("Profiler", nullptr, &EditorWindows::Profiler());

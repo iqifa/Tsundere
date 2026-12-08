@@ -8,6 +8,7 @@
 #include <Pipeline/Passes/ViewportPreviewPass.h>
 #include <Platform/RHI/RHIGpuTimer.h>
 #include <Panels/RenderGraphViewer.h>
+#include <Scene/LightmapBake.h>
 
 class VulkanExampleLayer :public BasePanel {
 public:
@@ -34,6 +35,12 @@ private:
 	void DrawViewportTools(const ImVec2& min, const ImVec2& max, bool hovered);
 	void DrawSkyboxSettings();
 	void SaveSkyboxSettings();
+	void DrawLightmapPanel();
+	std::future<std::shared_ptr<Lightmap::Data>> m_LightmapJob;
+	uint64_t m_BakeSceneRevision = 0;
+	SceneChanges::Versions m_BakeVersions{};
+	int m_BakeRays = 16;
+	std::string m_BakeStatus;
 
 	enum class ViewportTool { Select, Move, Rotate, Scale };
 	ViewportTool m_ViewportTool = ViewportTool::Move;

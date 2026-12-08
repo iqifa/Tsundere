@@ -201,7 +201,7 @@ public:
             std::vector<entt::entity> entities;
             std::unordered_map<const Engine::Material*, size_t> materialIds;
             for (auto entity : scene.m_Registry.view<Component::ID>()) entities.push_back(entity);
-            out << "# Tsundere Scene File\nVersion: 7\n";
+            out << "# Tsundere Scene File\nVersion: " << (scene.lightmap ? 8 : 7) << "\n";
             out << "SceneCamera: " << (currentcamera != nullptr) << '\n';
             if (currentcamera)
             {
@@ -258,6 +258,7 @@ public:
                 }
                 out << '\n';
             }
+            if (scene.lightmap) Lightmap::Write(out, scene.lightmap.get());
             // Write beside the destination, then atomically replace it on Windows.
             const std::filesystem::path target = std::filesystem::absolute(path);
             auto temporary = target;
@@ -298,8 +299,8 @@ public:
             // 7 = Light 增加 SourceRadius（立体角采样半径/太阳角半径）；
             // 6 = 保存编辑器/场景相机（位置、偏航/俯仰角、FOV、近远裁剪面）；
             // 5 = Light 不再存方向（改由 Transform.Rotation 决定）；4 = Tag 增加 Static；3 仍可读取（Static 默认 false）
-            if (version < 3 || version > 7)
-                throw std::runtime_error("Unsupported scene version: " + std::to_string(version) + " (expected 3 to 7)");
+            if (version < 3 || version > 8)
+                throw std::runtime_error("Unsupported scene version: " + std::to_string(version) + " (expected 3 to 8)");
             bool hasSceneCamera = false;
             glm::vec3 camPos(0.0f);
             float camYaw = 90.0f, camPitch = 0.0f;
@@ -395,6 +396,7 @@ public:
                 }
                 if (!in) throw std::runtime_error("Truncated or malformed scene");
             }
+            if (version >= 8) loaded.lightmap = Lightmap::Read(in);
             in >> std::ws;
             if (!in.eof()) throw std::runtime_error("Unexpected scene data");
             for (const auto& [id, parent] : parents)
@@ -412,6 +414,7 @@ public:
                 Entity{ &loaded, entities.at(parent) }.addchildwithchangeparent(entities.at(id));
             }
             scene.m_Registry.swap(loaded.m_Registry);
+            scene.lightmap = std::move(loaded.lightmap);
             ++scene.Revision;
             if (hasSceneCamera && currentcamera)
             {

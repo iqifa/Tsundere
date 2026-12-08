@@ -320,7 +320,7 @@ int main()
     });
     const auto revision = loaded.Revision;
     assert(!SceneSerializer::Load(loaded, legacyPath, error));
-    assert(error == "Unsupported scene version: 2 (expected 3 to 7)");
+    assert(error == "Unsupported scene version: 2 (expected 3 to 8)");
     assert(loaded.Revision == revision);
     assert(loaded.m_Registry.view<Component::Tag>().size() == 2);
     for (auto id : loaded.m_Registry.view<Component::Tag>()) assert(!loaded.IsActive(id));
