@@ -2,6 +2,7 @@
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
 #include "Platform/ShaderCompiler.h"
+#include "Pipeline/Passes/DirectionalCascades.h"
 #include "Debug/Debug.h"
 #include <spdlog/sinks/stdout_color_sinks.h>
 #include <algorithm>
@@ -103,10 +104,86 @@ static void Close(glm::vec3 a,glm::vec3 b,float relative,const char* label) {
         throw std::runtime_error(label);
     }
 }
+static void TestCascadeFit()
+{
+    const auto view = glm::lookAtRH(glm::vec3(3, 7, -4), glm::vec3(-1, 0, 2), glm::vec3(0, 1, 0));
+    const auto inverseView = glm::inverse(view);
+    for (bool zeroToOne : {false, true})
+    {
+        auto proj = zeroToOne ? glm::perspectiveRH_ZO(1.f, 1.8f, 0.1f, 300.f)
+                              : glm::perspectiveRH_NO(1.f, 1.8f, 0.1f, 300.f);
+        const auto csm = DirectionalCSM::Fit(view, proj, 0.1f, 50.f, {0,-1,0}, 682, 40.f);
+        Require(std::abs(csm.farDepth.w - 50.f) < 0.001f, "CSM distance limit");
+        for (int i = 0; i < 4; ++i)
+        {
+            float start = i ? csm.blendStart[i-1] : 0.1f;
+            Require(start < csm.blendStart[i] && csm.blendStart[i] < csm.farDepth[i], "CSM split order");
+            for (float d : {start, csm.farDepth[i]})
+            for (float x : {-1.f, 1.f})
+            for (float y : {-1.f, 1.f})
+            {
+                auto world = inverseView * glm::vec4(d*x/proj[0][0], d*y/proj[1][1], -d, 1);
+                auto p = csm.viewProj[i] * world;
+                Require(std::abs(p.x) < 1 && std::abs(p.y) < 1 && p.z >= 0 && p.z <= 1, "CSM slice coverage");
+                Require(std::abs(glm::dot(csm.viewDepthRow, world) - d) < 0.001f, "CSM linear view depth");
+            }
+        }
+    }
+}
+
+static void TestCascadeDepthRaster()
+{
+    constexpr int tile = 32;
+    constexpr int atlas = tile * 2;
+    const glm::mat4 identity(1);
+    const auto csm = DirectionalCSM::Fit(identity, glm::perspectiveRH_NO(1.f, 1.f, 0.1f, 300.f),
+        0.1f, 50.f, {0,-1,0}, tile, 40.f);
+    const GLuint program = Program("res/shaders/ShadowMapDepth.shader");
+    glUseProgram(program);
+    glUniformMatrix4fv(glGetUniformLocation(program, "pc.model"), 1, GL_FALSE, &identity[0][0]);
+
+    GLuint fbo, depth, vao, vertices, view;
+    glGenFramebuffers(1, &fbo); glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glGenTextures(1, &depth); glBindTexture(GL_TEXTURE_2D, depth);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_DEPTH_COMPONENT32F, atlas, atlas);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, depth, 0);
+    glDrawBuffer(GL_NONE); glReadBuffer(GL_NONE);
+    Require(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE, "CSM depth atlas FBO");
+    glClipControl(GL_LOWER_LEFT, GL_ZERO_TO_ONE);
+    glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LESS);
+    glClearDepth(1.0); glClear(GL_DEPTH_BUFFER_BIT); glEnable(GL_SCISSOR_TEST);
+    glGenVertexArrays(1, &vao); glBindVertexArray(vao);
+    glGenBuffers(1, &vertices); glBindBuffer(GL_ARRAY_BUFFER, vertices);
+    glEnableVertexAttribArray(0); glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,0,nullptr);
+    glGenBuffers(1, &view); glBindBuffer(GL_UNIFORM_BUFFER, view); glBindBufferBase(GL_UNIFORM_BUFFER, 0, view);
+    for (int i = 0; i < 4; ++i)
+    {
+        const int x = i%2 * tile, y = i/2 * tile;
+        glViewport(x,y,tile,tile); glScissor(x,y,tile,tile);
+        glBufferData(GL_UNIFORM_BUFFER, sizeof(glm::mat4), &csm.viewProj[i], GL_DYNAMIC_DRAW);
+        const float d = 0.5f * (csm.farDepth[i] + (i ? csm.farDepth[i-1] : 0.1f));
+        const float r = d * 0.35f;
+        const float triangle[] = {-r,0,-d-r, r,0,-d-r, 0,0,-d+r};
+        glBufferData(GL_ARRAY_BUFFER, sizeof(triangle), triangle, GL_DYNAMIC_DRAW);
+        glDrawArrays(GL_TRIANGLES,0,3);
+        const glm::vec4 expected = csm.viewProj[i] * glm::vec4(0,0,-d,1);
+        float center = 1, corner = 0;
+        glReadPixels(x + int((0.5f*expected.x+0.5f)*tile), y + int((0.5f*expected.y+0.5f)*tile),
+            1,1,GL_DEPTH_COMPONENT,GL_FLOAT,&center);
+        glReadPixels(x,y,1,1,GL_DEPTH_COMPONENT,GL_FLOAT,&corner);
+        Require(std::abs(center - expected.z) < 0.0001f && corner == 1.f, "CSM caster depth or atlas viewport");
+    }
+    glDisable(GL_SCISSOR_TEST); glDisable(GL_DEPTH_TEST); glClipControl(GL_LOWER_LEFT, GL_NEGATIVE_ONE_TO_ONE);
+    glDeleteBuffers(1,&view); glDeleteBuffers(1,&vertices); glDeleteVertexArrays(1,&vao);
+    glDeleteFramebuffers(1,&fbo); glDeleteTextures(1,&depth); glDeleteProgram(program);
+}
+
 int main() { try {
+    TestCascadeFit();
     Engine::Log::Init();
     for(auto target:{ShaderTarget::OpenGL,ShaderTarget::Vulkan})
-        for(auto path:{"res/shaders/MaterialTest.shader","res/shaders/SceneModelPreview.shader",
+        for(auto path:{"res/shaders/Lit.shader","res/shaders/Lamber.shader","res/shaders/ShadowMapDepth.shader",
+                      "res/shaders/MaterialTest.shader","res/shaders/SceneModelPreview.shader",
                       "res/shaders/DeferredLight.shader","res/shaders/DeferredDirectionalComplex.shader",
                       "res/shaders/DeferredTileLightSimple.shader","res/shaders/DeferredTileLightComplex.shader",
                       "res/shaders/IBLBrdfLUT.shader","res/shaders/PathTraceBVH.shader",
@@ -117,6 +194,7 @@ int main() { try {
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR,4);glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR,5);
     auto window=glfwCreateWindow(4,4,"lighting test",nullptr,nullptr);Require(window,"GL context");
     glfwMakeContextCurrent(window);glewExperimental=GL_TRUE;Require(glewInit()==GLEW_OK,"GLEW");glGetError();
+    TestCascadeDepthRaster();
     GLuint forward=Program("res/shaders/MaterialTest.shader"), deferred=Program("res/shaders/DeferredLight.shader");
     GLuint pt=Program("tests/shaders/DirectLightingPT.shader");
     GLuint vao,vbo;glGenVertexArrays(1,&vao);glBindVertexArray(vao);
@@ -127,7 +205,7 @@ int main() { try {
     glUseProgram(forward);
     glUniformMatrix4fv(glGetUniformLocation(forward,"pc.model"),1,GL_FALSE,&identity[0][0]);
     glUniformMatrix4fv(glGetUniformLocation(forward,"pc.prevModel"),1,GL_FALSE,&identity[0][0]);
-    GLuint buffers[7];glGenBuffers(7,buffers);
+    GLuint buffers[8];glGenBuffers(8,buffers);
     auto upload=[&](int i,GLenum target,int binding,const void* data,size_t size) {
         glBindBuffer(target,buffers[i]);glBufferData(target,size,data,GL_DYNAMIC_DRAW);glBindBufferBase(target,binding,buffers[i]);
     };
@@ -147,6 +225,13 @@ int main() { try {
     };
     glm::vec3 base(0.6f,0.2f,0.08f);
     std::vector<LightData> lights;
+    DirectionalCSM::Uniforms cascades{};
+    // Four small tiles with alternating blocker and clear depth.
+    std::array<unsigned char, 8*8*4> atlasDepth{};
+    for (int y=0; y<8; ++y)
+    for (int x=4; x<8; ++x)
+        atlasDepth[4*(y*8+x)] = 255;
+    GLuint atlas = Texture(GL_RGBA8, 8, 8, atlasDepth.data());
     auto raster=[&](bool isForward,float metallic,float rough) {
         upload(3,GL_SHADER_STORAGE_BUFFER,isForward?4:1,lights.data(),lights.size()*sizeof(LightData));
         if(isForward) {
@@ -163,6 +248,8 @@ int main() { try {
             std::array<float,48> data{};std::memcpy(data.data(),&identity,sizeof(identity));
             data[34]=1;data[42]=float(lights.size());upload(4,GL_UNIFORM_BUFFER,0,data.data(),sizeof(data));glUseProgram(deferred);
         }
+        upload(7, GL_UNIFORM_BUFFER, isForward ? 0 : 6, &cascades, sizeof(cascades));
+        glActiveTexture(GL_TEXTURE0 + (isForward ? 13 : 20)); glBindTexture(GL_TEXTURE_2D, atlas);
         glDrawArrays(GL_TRIANGLES,0,3);glm::vec4 c;glReadBuffer(GL_COLOR_ATTACHMENT0);glReadPixels(0,0,1,1,GL_RGBA,GL_FLOAT,&c[0]);
         return glm::vec3(c);
     };
@@ -225,6 +312,31 @@ int main() { try {
     lights={directional};auto singleDirectional=raster(true,0,0.5f);
     lights={directional,directional};Close(raster(true,0,0.5f),2.0f*singleDirectional,0.0002f,"Multiple directional lights");
     Close(trace(0,0.5f,1),2.0f*singleDirectional,0.0002f,"PT multiple directional lights");
+    // The sample lies on each tile's right edge. All nine taps must stay within it.
+    cascades.farDepth = {2, 4, 6, 8};
+    cascades.blendStart = {1.8f, 3.8f, 5.8f, 7.8f};
+    for (int i=0; i<4; ++i) {
+        cascades.viewProj[i] = glm::translate(identity, glm::vec3(1,0,0.5f));
+        cascades.atlasUV[i] = {0.5f, 0.5f, 0.5f*(i%2), 0.5f*(i/2)};
+    }
+    auto sun = directional; sun.params.w = 1;
+    lights = {sun, directional};
+    const std::array<float, 7> depths = {1, 1.9f, 3, 5, 7, 8, 100};
+    const std::array<float, 7> expected = {1, 1.5f, 2, 1, 2, 2, 2};
+    for (bool forwardPath : {false, true})
+    for (size_t i=0; i<depths.size(); ++i) {
+        cascades.viewDepthRow.w = depths[i];
+        const auto measured = raster(forwardPath,0,0.5f);
+        if (std::abs(measured.x - expected[i]*singleDirectional.x) > 0.001f)
+            std::cerr << "CSM path=" << (forwardPath ? "forward" : "deferred") << " depth=" << depths[i] << "\n";
+        Close(measured, expected[i]*singleDirectional, 0.001f, "CSM selection, blending or atlas bleed");
+    }
+    cascades.atlasUV[3] = cascades.atlasUV[2]; // blocked last tile fades to fully lit
+    cascades.viewDepthRow.w = 7.9f;
+    Close(raster(false,0,0.5f), 1.5f*singleDirectional, 0.001f, "CSM distance fade");
+    cascades = {};
+    lights = {sun};
+    Close(raster(false,0,0.5f), singleDirectional, 0.001f, "CSM disabled after graph rebuild");
     lights={directional};lights[0].color.w=100;
     GLuint hdr=Texture(GL_RGBA16F);glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,hdr,0);
     auto bright=raster(true,0,0.5f);Require(bright.x>1,"Forward HDR clipped");Close(bright,trace(0,0.5f,1),0.001f,"Forward HDR precision");
@@ -318,6 +430,6 @@ int main() { try {
     }
     Require(glGetError()==GL_NO_ERROR,"GL error");
     std::cout<<"PASS: "<<cases<<" direct-light cases; max relative punctual error="<<maxPunctualError
-        <<", area error="<<maxAreaError<<"; GL/Vulkan compile; Multiscatter GGX + VNDF white furnace, CPU reference, solid-angle/area MIS, metallic continuity, BSDF PDF, shadows, HDR\n";
+        <<", area error="<<maxAreaError<<"; CSM frustum fit, four depth tiles, blend, PCF edges and per-light visibility; GL/Vulkan compile; Multiscatter GGX + VNDF white furnace, CPU reference, solid-angle/area MIS, metallic continuity, BSDF PDF, shadows, HDR\n";
     glfwDestroyWindow(window);glfwTerminate();return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;} }

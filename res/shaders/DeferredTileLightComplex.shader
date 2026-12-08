@@ -5,6 +5,8 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 #define TS_GBUFFER_READ
 #include "include/DeferredShading.glsl"
+layout(binding = 20) uniform sampler2D u_ShadowMap;
+#include "include/DirectionalCSM.glsl"
 
 layout(std140, binding = 0) uniform PerPass_DeferredLighting
 {
@@ -68,7 +70,7 @@ void main()
     int count = min(int(u_LightCounts + 0.5), lights.length());
     for (int i = 0; i < count; ++i)
     {
-        result += EvaluateComplexLight(lights[i], g, surf);
+        result += DirectLightVisibility(lights[i], surf) * EvaluateComplexLight(lights[i], g, surf);
     }
     imageStore(u_LightOutput, pixel, vec4(result, 1.0));
 }

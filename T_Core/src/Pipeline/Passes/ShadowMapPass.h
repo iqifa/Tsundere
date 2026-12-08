@@ -1,4 +1,5 @@
-#include<Pipeline/Passes/PassCommon.h>
+#pragma once
+#include<Pipeline/Passes/ForwardMeshRenderer.h>
 #include<Pipeline/RenderPassRegistry.h>
 #include<Platform/RenderAPIConfig.h>
 #include<array>
@@ -45,6 +46,8 @@ public:
 		RDGTextureDesc depthDesc;
 		depthDesc.width = m_ShadowSize;
 		depthDesc.height = m_ShadowSize;
+		depthDesc.minFilter = FilterMode::Nearest;
+		depthDesc.magFilter = FilterMode::Nearest;
 		depthDesc.format = Format::D24_UNORM_S8_UINT;
 		depthDesc.usage = TextureUsage::DepthStencil | TextureUsage::Sampled;
 		m_ShadowMapDepth = builder.CreateTexture("Depth", depthDesc);
@@ -97,14 +100,15 @@ public:
 
 	void Execute(RenderGraphContext& context)override
 	{
+		if (!m_FrameData) return;
 		auto& cmd = context.GetCmd();
 
-		if (m_FrameData)
-		{
-			m_FrameData->HasShadowMap = false;
-			m_FrameData->ShadowSlots.clear();
-			m_FrameData->LightShadowSlot.clear();
-		}
+		m_FrameData->DirectionalCascades = {};
+		m_FrameData->ShadowedDirectional = entt::null;
+		m_FrameData->HasShadowMap = false;
+		m_FrameData->ShadowSlots.clear();
+		m_FrameData->LightShadowSlot.clear();
+		if (!m_Scene || !m_ScenePipeline || !m_ShdowPassDescriptSet) return;
 
 		cmd.SetDepthTest(true);
 		cmd.SetDepthFunc(CompareOp::Less);
@@ -118,21 +122,36 @@ public:
 		std::vector<glm::mat4> lightViewProjs;
 		lightViewProjs.reserve(kMaxShadowSlots);
 
+		// Reserve the sun's four tiles before assigning point faces and spot lights.
+		glm::vec3 sunDirection(0.f);
+		if (currentcamera && currentcamera->getNear() < m_ShadowDistance)
+		{
+			for (auto [id, transform, light] : m_Scene->m_Registry.view<const Component::Transform, const Component::Light>().each())
+			{
+				if (!m_Scene->IsActive(id) || light.type != Light::LightType::Directional)
+					continue;
+				m_FrameData->ShadowedDirectional = id;
+				m_FrameData->LightShadowSlot[static_cast<uint32_t>(id)] = 0;
+				sunDirection = Component::LightDirection(transform);
+				lightViewProjs.resize(DirectionalCSM::Count);
+				break;
+			}
+		}
+
 		for (auto [lightID, transform, light] : m_Scene->m_Registry.view<Component::Transform, Component::Light>().each())
 		{
 			if (!m_Scene->IsActive(lightID)) continue;
+			if (lightID == m_FrameData->ShadowedDirectional) continue;
 			const uint32_t entityKey = static_cast<uint32_t>(lightID);
 			if (lightViewProjs.size() >= kMaxShadowSlots)
 			{
-				if (m_FrameData)
-					m_FrameData->LightShadowSlot[entityKey] = -1;
+				m_FrameData->LightShadowSlot[entityKey] = -1;
 				continue;
 			}
 
 			if (light.type == Light::LightType::Spot)
 			{
-				if (m_FrameData)
-					m_FrameData->LightShadowSlot[entityKey] = static_cast<int32_t>(lightViewProjs.size());
+				m_FrameData->LightShadowSlot[entityKey] = static_cast<int32_t>(lightViewProjs.size());
 
 				lightViewProjs.push_back(BuildSpotViewProj(
 					transform.Position,
@@ -144,13 +163,11 @@ public:
 			{
 				if (lightViewProjs.size() + 6 > kMaxShadowSlots)
 				{
-					if (m_FrameData)
-						m_FrameData->LightShadowSlot[entityKey] = -1;
+					m_FrameData->LightShadowSlot[entityKey] = -1;
 					continue;
 				}
 
-				if (m_FrameData)
-					m_FrameData->LightShadowSlot[entityKey] = static_cast<int32_t>(lightViewProjs.size());
+				m_FrameData->LightShadowSlot[entityKey] = static_cast<int32_t>(lightViewProjs.size());
 
 				std::array<glm::mat4, 6> pointVPs{};
 				BuildPointViewProjs(
@@ -163,8 +180,7 @@ public:
 			else
 			{
 				// Directional (handled by CSM) and Area are skipped here.
-				if (m_FrameData)
-					m_FrameData->LightShadowSlot[entityKey] = -1;
+				m_FrameData->LightShadowSlot[entityKey] = -1;
 			}
 		}
 
@@ -184,6 +200,15 @@ public:
 		const uint32_t tileSize = m_ShadowSize / tilesPerRow;
 		const float invAtlasSize = 1.0f / static_cast<float>(m_ShadowSize);
 
+		if (m_FrameData->ShadowedDirectional != entt::null)
+		{
+			auto& csm = m_FrameData->DirectionalCascades;
+			csm = DirectionalCSM::Fit(m_FrameData->Camera.View, m_FrameData->Camera.Projection,
+				currentcamera->getNear(), glm::min(currentcamera->getFar(), m_ShadowDistance),
+				sunDirection, tileSize, m_CasterMargin);
+			std::copy(csm.viewProj.begin(), csm.viewProj.end(), lightViewProjs.begin());
+		}
+
 		for (uint32_t slot = 0; slot < slotCount; ++slot)
 		{
 			ViewUBO vbo{ lightViewProjs[slot] };
@@ -198,10 +223,17 @@ public:
 			m_ShdowPassDescriptSet->Apply(0);
 		}
 
-		if (m_ScenePipeline)
-		{
-			cmd.BindPipeline(m_ScenePipeline);
-		}
+		cmd.BindPipeline(m_ScenePipeline);
+
+		struct Caster { Ref<RHIMesh> mesh; glm::mat4 model; };
+		std::vector<Caster> casters;
+		ForwardMeshRenderer::VisitReadyMeshes(*m_Scene, *m_FrameData,
+			[&](const Ref<RHIMesh>& mesh, const Ref<Engine::Material>& material,
+				const glm::mat4& model, const glm::mat4&)
+			{
+				if (!material->GetShader()->GetReflection().Transparent)
+					casters.push_back({mesh, model});
+			});
 
 		for (uint32_t slot = 0; slot < slotCount; ++slot)
 		{
@@ -224,51 +256,25 @@ public:
 			sc.height = tileSize;
 			cmd.SetScissor(sc);
 
-			if (m_FrameData)
-			{
-				RGShadowSlot slotInfo;
-				slotInfo.ViewProj = lightViewProjs[slot];
-				slotInfo.AtlasUV = glm::vec4(
-					static_cast<float>(tileSize) * invAtlasSize,
-					static_cast<float>(tileSize) * invAtlasSize,
-					static_cast<float>(tileX) * invAtlasSize,
-					static_cast<float>(tileY) * invAtlasSize);
-				m_FrameData->ShadowSlots.push_back(slotInfo);
-				m_FrameData->HasShadowMap = true;
-			}
+			RGShadowSlot slotInfo;
+			slotInfo.ViewProj = lightViewProjs[slot];
+			slotInfo.AtlasUV = glm::vec4(
+				static_cast<float>(tileSize) * invAtlasSize,
+				static_cast<float>(tileSize) * invAtlasSize,
+				static_cast<float>(tileX) * invAtlasSize,
+				static_cast<float>(tileY) * invAtlasSize);
+			if (m_FrameData->ShadowedDirectional != entt::null && slot < DirectionalCSM::Count)
+				m_FrameData->DirectionalCascades.atlasUV[slot] = slotInfo.AtlasUV;
+			m_FrameData->ShadowSlots.push_back(slotInfo);
+			m_FrameData->HasShadowMap = true;
 
 			const uint32_t dynamicOffset = slot * kViewUBOStride;
 
-			for (auto [entityID, transform, meshrender] : m_Scene->m_Registry.view<Component::Transform, Component::MeshRender>().each())
+			cmd.BindDescriptorSet(m_ShdowPassDescriptSet, 0, &dynamicOffset, 1);
+			for (const auto& caster : casters)
 			{
-				if (!m_Scene->IsActive(entityID) || meshrender.ModelPath.empty() || meshrender.materials.empty())
-					continue;
-
-				Ref<Model> model = My_map::GetModel(meshrender.ModelPath);
-				if (!model || model->meshes.empty())
-					continue;
-
-				glm::mat4 modelMat = transform.GetTransform();
-
-				for (size_t i = 0; i < model->meshes.size(); i++)
-				{
-					auto& mesh = model->meshes[i];
-					if (!mesh.Active || !mesh.IsGPUReady())
-						continue;
-
-					Ref<Engine::Material> mat = i < meshrender.materials.size()
-						? meshrender.materials[i]
-						: meshrender.materials[0];
-					if (mat && mat->GetShader() && mat->GetShader()->GetReflection().Transparent)
-						continue;
-
-					if (mat) mat->ApplyToShader(m_ShadowMapDepthShader);
-
-					cmd.BindDescriptorSet(m_ShdowPassDescriptSet, 0, &dynamicOffset, 1);
-					PushDrawModel(cmd, modelMat, modelMat);
-
-					mesh.gpuMesh->Draw(cmd);
-				}
+				PushDrawModel(cmd, caster.model, caster.model);
+				caster.mesh->Draw(cmd);
 			}
 		}
 
@@ -289,85 +295,6 @@ public:
 	}
 
 private:
-	/*
-	// Ortho box around the camera view, out to m_ShadowDistance. The box is the
-	// frustum's bounding sphere, snapped to texels so the map follows the camera
-	// without shimmering. (Kept for upcoming CSM pass)
-	glm::mat4 BuildDirectionalViewProj(const glm::vec3& direction) const
-	{
-		const glm::vec3 up = (glm::abs(direction.y) > 0.99f)
-			? glm::vec3(0.0f, 0.0f, 1.0f)
-			: glm::vec3(0.0f, 1.0f, 0.0f);
-
-		glm::vec3 center(0.0f);
-		float radius = 20.0f;
-		if (currentcamera)
-		{
-			const glm::mat4 invViewProj = glm::inverse(
-				currentcamera->GetProj() * currentcamera->GetViewFront());
-			const glm::vec3 camPos = currentcamera->getpos();
-
-			glm::vec3 corners[8];
-			int index = 0;
-			for (int x = 0; x < 2; ++x)
-			for (int y = 0; y < 2; ++y)
-			for (int z = 0; z < 2; ++z)
-			{
-				const glm::vec4 clip(x * 2.0f - 1.0f, y * 2.0f - 1.0f, z * 2.0f - 1.0f, 1.0f);
-				const glm::vec4 world = invViewProj * clip;
-				corners[index++] = glm::vec3(world) / world.w;
-			}
-
-			glm::vec3 fit[8];
-			for (int i = 0; i < 4; ++i)
-			{
-				glm::vec3 nearCorner = corners[i * 2];
-				glm::vec3 farCorner = corners[i * 2 + 1];
-				if (glm::length(nearCorner - camPos) > glm::length(farCorner - camPos))
-				{
-					const glm::vec3 swap = nearCorner;
-					nearCorner = farCorner;
-					farCorner = swap;
-				}
-
-				const float nearDist = glm::length(nearCorner - camPos);
-				const float farDist = glm::length(farCorner - camPos);
-				const float keep = glm::clamp(m_ShadowDistance, nearDist, farDist);
-				const float span = glm::max(farDist - nearDist, 0.0001f);
-				fit[i * 2] = nearCorner;
-				fit[i * 2 + 1] = glm::mix(nearCorner, farCorner, (keep - nearDist) / span);
-			}
-
-			center = glm::vec3(0.0f);
-			for (const glm::vec3& corner : fit)
-				center += corner;
-			center /= 8.0f;
-
-			radius = 1.0f;
-			for (const glm::vec3& corner : fit)
-				radius = glm::max(radius, glm::length(corner - center));
-		}
-
-		const float texel = (radius * 2.0f) / static_cast<float>(m_ShadowSize);
-		const glm::mat4 rotation = glm::lookAt(glm::vec3(0.0f), direction, up);
-		glm::vec3 snapped = glm::vec3(rotation * glm::vec4(center, 1.0f));
-		snapped.x = glm::floor(snapped.x / texel) * texel;
-		snapped.y = glm::floor(snapped.y / texel) * texel;
-		center = glm::vec3(glm::inverse(rotation) * glm::vec4(snapped, 1.0f));
-
-		const float eyeDist = radius + m_CasterMargin;
-		const float zFar = eyeDist + radius + 1.0f;
-		const glm::vec3 eye = center - direction * eyeDist;
-		const glm::mat4 lightView = glm::lookAt(eye, center, up);
-		// Both backends store this map in [0, 1]. glm::ortho emits [-1, 1];
-		// OpenGL reaches [0, 1] via glClipControl for the duration of this pass.
-		glm::mat4 lightProj = glm::ortho(-radius, radius, -radius, radius, 0.1f, zFar);
-		lightProj[2][2] *= 0.5f;
-		lightProj[3][2] = lightProj[3][2] * 0.5f + 0.5f;
-		return lightProj * lightView;
-	}
-	*/
-
 	glm::mat4 BuildSpotViewProj(
 		const glm::vec3& position,
 		const glm::vec3& direction,
@@ -465,4 +392,4 @@ public:
 
 	PipelineDesc m_ScenePipelineDesc;
 };
-REGISTER_RENDER_PASS(ShadowMapPass, "InDirectShadowMap", "Base", 10, true)
+REGISTER_RENDER_PASS(ShadowMapPass, "ShadowMap", "Base", 10, true)

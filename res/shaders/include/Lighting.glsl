@@ -20,7 +20,7 @@ struct Light
     vec4 directionAmbient;  // xyz = direction, w = Directional: ambient / Point & Spot: sourceRadius
     vec4 colorIntensity;    // rgb = color,     a = intensity
     vec4 positionType;      // xyz = position,  w = type
-    vec4 params;            // Directional: angularRadiusDeg
+    vec4 params;            // Directional: x = angularRadiusDeg, w = primary raster CSM flag
                             // Point: radius, falloff / Spot: radius, falloff, innerDeg, outerDeg
                             // Area: width, height, shape (rect: full size, disk: width = diameter)
 };

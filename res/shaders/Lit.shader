@@ -81,120 +81,11 @@ layout(std140, binding = 1) uniform PerFrame_Geometry
 layout(binding = 10) uniform sampler2D texture_diffuse1;
 layout(binding = 11) uniform sampler2D texture_specular1;
 layout(binding = 12) uniform sampler2D texture_normal1;
+#define TS_CSM_FORWARD
 layout(binding = 13) uniform sampler2D u_ShadowMap;
-layout(binding = 16) uniform sampler2D u_AO;
-
+#include "include/DirectionalCSM.glsl"
 const float shininess = 32.0;
-
-
-float interleavedGradientNoise(vec2 position_screen) {
-    vec3 magic = vec3(0.06711056, 0.00583715, 52.9829189);
-    return fract(magic.z * fract(dot(position_screen, magic.xy)));
-}
-
-// 2. 16个泊松盘采样点 (分布更均匀的圆形采样模式)
-const vec2 poissonDisk[16] = vec2[](
-   vec2( -0.94201624, -0.39906216 ), vec2( 0.94558609, -0.76890725 ),
-   vec2( -0.094184101, -0.92938870 ), vec2( 0.34495938, 0.29387760 ),
-   vec2( -0.91588581, 0.45771432 ), vec2( -0.81544232, -0.87912464 ),
-   vec2( -0.38277543, 0.27676845 ), vec2( 0.97484398, 0.75648379 ),
-   vec2( 0.44323325, -0.97511554 ), vec2( 0.53742981, -0.47373420 ),
-   vec2( -0.26496911, -0.41893023 ), vec2( 0.79197514, 0.19090188 ),
-   vec2( -0.24188840, 0.99706507 ), vec2( -0.81409955, 0.91437590 ),
-   vec2( 0.19984126, 0.78641367 ), vec2( 0.14383161, -0.14100790 )
-);
-
-// ================================================================
-// PCF shadow map sampling (Percentage Closer Filtering)
-// ================================================================
-float sampleShadowMap(vec3 worldPos, vec3 normal)
-{
-	if (u_ShadowMapEnabled == 0)
-		return 1.0;
-
-	vec3 lightDirection = normalize(-lightDir.xyz);
-
-	// Normal offset: push sample point outward along normal to avoid self-shadowing.
-	// Only offset surfaces facing the light -- backfaces get no offset (they are naturally in shadow).
-	float NdotL_shadow = max(dot(normal, lightDirection), 0.0);
-	if (NdotL_shadow <= 0.0)
-		return 0.0;
-	float normalOffset = 0.02 * (1.0 - NdotL_shadow) + 0.005;
-	vec3 biasedPos = worldPos + normal * normalOffset;
-
-	// Transform world position to light clip space
-	vec4 lightClip = u_LightViewProj * vec4(biasedPos, 1.0);
-	if (lightClip.w <= 0.0)
-		return 1.0;
-
-	vec3 lightNDC = lightClip.xyz / lightClip.w;
-
-	// Transform NDC [-1,1] to UV [0,1]
-	vec2 uv = lightNDC.xy * 0.5 + 0.5;
-
-	// Outside shadow map bounds to fully lit
-	if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0)
-		return 1.0;
-
-	// Depth bias: constant + slope-scale (10x larger for light frustum depth range)
-	float bias = max(0.005 * (1.0 - NdotL_shadow), 0.001);
-
-	float fragDepth = lightNDC.z - bias;
-	vec2 texelSize = 1.0 / u_ShadowMapSize;
-
-	// ---- 1. Blocker Search ----
-	const int  BLOCKER_SAMPLES = 16;
-	const float BLOCKER_SEARCH_UV = 0.015; // ~30 texels
-
-	float avgBlockerDepth = 0.0;
-	int   blockerCount    = 0;
-
-	float n1 = interleavedGradientNoise(gl_FragCoord.xy);
-	float a1 = n1 * 6.2831853;
-	mat2  r1 = mat2(cos(a1), -sin(a1), sin(a1), cos(a1));
-
-	for (int i = 0; i < BLOCKER_SAMPLES; i++)
-	{
-		vec2  offset = r1 * poissonDisk[i] * BLOCKER_SEARCH_UV;
-		float depth  = texture(u_ShadowMap, uv + offset).r;
-		if (fragDepth > depth)
-		{
-			avgBlockerDepth += depth;
-			blockerCount++;
-		}
-	}
-
-	// No blockers -> fully lit
-	if (blockerCount == 0)
-		return 1.0;
-
-	avgBlockerDepth /= float(blockerCount);
-
-	// ---- 2. Penumbra Estimation ----
-	// penumbraWidth = (receiver - blocker) / blocker * lightSize
-	float penumbraRatio  = (fragDepth - avgBlockerDepth) / max(avgBlockerDepth, 0.0001);
-	float filterTexels   = penumbraRatio * u_LightSize;
-	filterTexels         = clamp(filterTexels, 1.0, 80.0);
-	float filterRadiusUV = filterTexels / u_ShadowMapSize.x;
-
-	// ---- 3. Adaptive PCF ----
-	const int PCF_SAMPLES = 16;
-	float shadow = 0.0;
-
-	float n2 = interleavedGradientNoise(gl_FragCoord.xy + vec2(0.5, 0.5));
-	float a2 = n2 * 6.2831853;
-	mat2  r2 = mat2(cos(a2), -sin(a2), sin(a2), cos(a2));
-
-	for (int i = 0; i < PCF_SAMPLES; i++)
-	{
-		vec2  offset = r2 * poissonDisk[i] * filterRadiusUV;
-		float depth  = texture(u_ShadowMap, uv + offset).r;
-		shadow += fragDepth <= depth ? 1.0 : 0.0;
-	}
-	shadow /= float(PCF_SAMPLES);
-
-	return shadow;
-}
+layout(binding = 16) uniform sampler2D u_AO;
 
 void main()
 {
@@ -230,8 +121,7 @@ void main()
     float spec = pow(max(dot(normal, halfwayDir), 0.0), shininess);
     vec3 specular = spec * lightColor.xyz * specularColor;
 
-    // Shadow map PCSS
-    float shadowMapFactor = sampleShadowMap(v_FragPos, normal);
+    float shadowMapFactor = u_ShadowMapEnabled != 0 ? DirectionalVisibility(v_FragPos, normal, lightDirection) : 1.0;
 
     vec3 result = ambient + (diffuse + specular) * shadowMapFactor;
     FragColor = vec4(result, 1.0);

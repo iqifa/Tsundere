@@ -12,7 +12,8 @@ struct LocalLightData
 };
 static_assert(sizeof(LocalLightData) == 64);
 
-inline std::vector<LocalLightData> GatherLocalLights(const Scene& scene, bool includeDirectional = false)
+inline std::vector<LocalLightData> GatherLocalLights(const Scene& scene, bool includeDirectional = false,
+    entt::entity shadowedDirectional = entt::null)
 {
     std::vector<LocalLightData> result;
     for (auto [id, transform, light] : scene.m_Registry.view<const Component::Transform, const Component::Light>().each())
@@ -30,7 +31,7 @@ inline std::vector<LocalLightData> GatherLocalLights(const Scene& scene, bool in
                          : 0.0f;
         glm::vec4 params{ light.Params.Data[0], light.Params.Data[1], light.Params.Data[2], light.Params.Data[3] };
         if (light.type == Type::Directional)
-            params = { sourceRadius, 0.0f, 0.0f, 0.0f };
+            params = { sourceRadius, 0.0f, 0.0f, id == shadowedDirectional ? 1.0f : 0.0f };
         else if (light.type == Type::Point)
             params = { light.Params.Attenuation.Radius, light.Params.Attenuation.Falloff, 0.0f, 0.0f };
         else if (light.type == Type::Area)

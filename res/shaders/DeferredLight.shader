@@ -17,6 +17,8 @@ void main()
 
 #define TS_GBUFFER_READ
 #include "include/DeferredShading.glsl"
+layout(binding = 20) uniform sampler2D u_ShadowMap;
+#include "include/DirectionalCSM.glsl"
 
 layout(location = 0) in vec2 v_TexCoord;
 layout(location = 0) out vec4 o_Color;
@@ -79,7 +81,7 @@ void main()
     int count = min(int(u_LightCounts + 0.5), lights.length());
     for (int i = 0; i < count; ++i)
     {
-        result += EvaluateComplexLight(lights[i], g, surf);
+        result += DirectLightVisibility(lights[i], surf) * EvaluateComplexLight(lights[i], g, surf);
     }
     o_Color = vec4(result, 1.0);
 }

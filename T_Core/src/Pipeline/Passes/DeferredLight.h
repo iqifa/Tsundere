@@ -69,6 +69,7 @@ public:
 	DeferredLightPass(Ref<Scene> scene, Ref<RGFrameData> frameData)
 		: m_Scene(std::move(scene)), m_FrameData(std::move(frameData))
 	{
+		m_CascadeUBO = RHIBuffer::Create({ sizeof(DirectionalCSM::Uniforms), BufferUsage::Uniform, true, nullptr });
 		constexpr uint32_t maxDrawObjects = 16;
 		m_DeferredLightingUBO = RHIBuffer::Create(BufferDesc{
 			sizeof(DeferredLightDrawUBO) * maxDrawObjects, BufferUsage::Uniform, true, nullptr });
@@ -94,6 +95,7 @@ public:
 
 	void Setup(RenderGraphBuilder& builder) override
 	{
+		m_ShadowAtlas = builder.ReadTexture("ShadowMap.Depth");
 		m_Albedo = builder.ReadTexture("Gbuffer.SceneColor");
 		m_Velocity = builder.ReadTexture("Gbuffer.Velocity");
 		m_Dep_Stencil = builder.ReadTexture("Gbuffer.Depth");
@@ -155,10 +157,13 @@ public:
 		auto& cmd = context.GetCmd();
 		const auto& frameCamera = m_FrameData->Camera;
 
+		auto* atlas = m_ShadowAtlas.id != InvalidResourceId ? context.GetTexture(m_ShadowAtlas) : nullptr;
+		const auto& cascades = m_FrameData->DirectionalCascades;
+		m_CascadeUBO->Upload(&cascades, sizeof(cascades));
 		std::vector<DeferredGPULight> lights;
 		glm::vec3 ambient(0.0f);
 		bool hasAmbient = false;
-		for (const auto& light : GatherLocalLights(*m_Scene, true))
+		for (const auto& light : GatherLocalLights(*m_Scene, true, atlas ? m_FrameData->ShadowedDirectional : entt::null))
 		{
 			const int type = static_cast<int>(light.positionType.w + 0.5f);
 			if (!hasAmbient && type == 0)
@@ -235,6 +240,8 @@ public:
 		m_DeferredDescriptorSet->BindCubeMap(17, prefilterCube, 17);
 		m_DeferredDescriptorSet->BindCubeMap(18, irradianceCube, 18);
 		m_DeferredDescriptorSet->BindTexture(19, brdfLutTex, 19);
+		m_DeferredDescriptorSet->BindUniformBuffer(6, m_CascadeUBO);
+		m_DeferredDescriptorSet->BindTexture(20, atlas ? atlas : m_DefaultTex.get(), 20);
 		m_DeferredDescriptorSet->Apply(0);
 
 		cmd.BindPipeline(m_DeferredPipeline);
@@ -302,6 +309,8 @@ public:
 		m_TileLightDescSet->BindCubeMap(17, prefilterCube, 17);
 		m_TileLightDescSet->BindCubeMap(18, irradianceCube, 18);
 		m_TileLightDescSet->BindTexture(19, brdfLutTex, 19);
+		m_TileLightDescSet->BindUniformBuffer(6, m_CascadeUBO);
+		m_TileLightDescSet->BindTexture(20, atlas ? atlas : m_DefaultTex.get(), 20);
 		m_TileLightDescSet->Apply(0);
 
 		// Unlit-only tiles (offset 32 bytes)
@@ -388,6 +397,8 @@ private:
 			m_DeferredDescriptorSet->BindCubeMap(17, m_DefaultCube, 17);
 			m_DeferredDescriptorSet->BindCubeMap(18, m_DefaultCube, 18);
 			m_DeferredDescriptorSet->BindTexture(19, m_DefaultTex, 19);
+			m_DeferredDescriptorSet->BindUniformBuffer(6, m_CascadeUBO);
+			m_DeferredDescriptorSet->BindTexture(20, m_DefaultTex, 20);
 			m_DeferredDescriptorSet->MarkBindingAsDynamic(0);
 		}
 		else
@@ -473,6 +484,8 @@ private:
 			m_TileLightDescSet->BindCubeMap(17, m_DefaultCube, 17);
 			m_TileLightDescSet->BindCubeMap(18, m_DefaultCube, 18);
 			m_TileLightDescSet->BindTexture(19, m_DefaultTex, 19);
+			m_TileLightDescSet->BindUniformBuffer(6, m_CascadeUBO);
+			m_TileLightDescSet->BindTexture(20, m_DefaultTex, 20);
 		}
 	}
 
@@ -515,6 +528,8 @@ private:
 	Ref<Scene> m_Scene;
 	Ref<RGFrameData> m_FrameData;
 
+	RGTextureHandle m_ShadowAtlas;
+	Ref<RHIBuffer> m_CascadeUBO;
 	Ref<RHIBuffer> m_DeferredLightingUBO;
 	Ref<RHIBuffer> m_LightsData;
 	uint32_t m_LightCapacity = 128;

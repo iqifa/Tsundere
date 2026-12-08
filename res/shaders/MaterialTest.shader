@@ -44,6 +44,9 @@ void main()
 
 #include "include/MaterialSampling.glsl"
 #include "include/PBR.glsl"
+#define TS_CSM_FORWARD
+layout(binding = 13) uniform sampler2D u_ShadowMap;
+#include "include/DirectionalCSM.glsl"
 // Binding name retained for the forward descriptor ABI; contains ALL scene lights.
 layout(std430, binding=4) readonly buffer ForwardLocalLights { Light sceneLights[]; };
 
@@ -147,7 +150,7 @@ void main()
         : EvaluateAmbient(surf, lightColor.rgb * ambientStrength);
     vec3 result = indirect + max(u_EmissiveColor*u_EmissiveStrength,vec3(0));
     for (int i=0;i<sceneLights.length();++i)
-        result += PBREvaluateLight(sceneLights[i],surf,u_Roughness);
+        result += DirectLightVisibility(sceneLights[i], surf) * PBREvaluateLight(sceneLights[i],surf,u_Roughness);
     // Opaque output alpha is geometric coverage for post-TAA sky composition.
     FragColor = vec4(result,1.0);
     vec2 currentNDC = v_CurrentClipPos.xy / v_CurrentClipPos.w;

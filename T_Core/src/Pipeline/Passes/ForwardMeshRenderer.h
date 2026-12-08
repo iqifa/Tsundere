@@ -35,7 +35,10 @@ public:
 				sizeof(GBufferDrawUBO), BufferUsage::Uniform, true, &withNormal });
 		}
 		else
+		{
 			m_FrameUBO = RHIBuffer::Create(BufferDesc{ sizeof(GeometryFrameUBO), BufferUsage::Uniform, true, nullptr });
+			m_CascadeUBO = RHIBuffer::Create({ sizeof(DirectionalCSM::Uniforms), BufferUsage::Uniform, true, nullptr });
+		}
 
 		// 创建默认纹理
 		unsigned char white[4] = { 255, 255, 255, 255 };
@@ -92,7 +95,10 @@ public:
 		m_CameraUBO->Upload(&camera, sizeof(camera));
 		if (m_GBuffer)
 			return;
-		auto localLights = GatherLocalLights(scene, true);
+		const auto shadowedDirectional = shadowTex ? frameData.ShadowedDirectional : entt::null;
+		const auto& cascades = frameData.DirectionalCascades;
+		m_CascadeUBO->Upload(&cascades, sizeof(cascades));
+		auto localLights = GatherLocalLights(scene, true, shadowedDirectional);
 		// A zero-intensity sentinel keeps the descriptor valid for empty scenes.
 		if (localLights.empty()) localLights.push_back({});
 		const uint32_t lightBytes = static_cast<uint32_t>(localLights.size() * sizeof(LocalLightData));
@@ -126,11 +132,20 @@ public:
 			? static_cast<float>(iblMaps.prefilteredMipLevels - 1u) : 0.0f;
 		fubo.iblDiffuseWeight = frameData.IBLDiffuseWeight;
 		fubo.viewPos = glm::vec4(viewPos, 0.0f);
-		fubo.u_LightViewProj = (shadowTex && !frameData.ShadowSlots.empty())
-			? frameData.ShadowSlots[0].ViewProj
-			: glm::mat4(1.0f);
-		fubo.u_ShadowMapEnabled = shadowTex ? 1 : 0;
-		fubo.u_ShadowMapSize = glm::vec2(2048.0f, 2048.0f);
+		fubo.u_LightViewProj = glm::mat4(1.f);
+		if (shadowedDirectional != entt::null && !frameData.ShadowSlots.empty())
+		{
+			// Legacy single-map material shaders still address the first cascade in atlas coordinates.
+			const auto& first = frameData.ShadowSlots.front();
+			glm::mat4 toAtlas(1.f);
+			toAtlas[0][0] = first.AtlasUV.x;
+			toAtlas[1][1] = first.AtlasUV.y;
+			toAtlas[3][0] = 2.f * first.AtlasUV.z + first.AtlasUV.x - 1.f;
+			toAtlas[3][1] = 2.f * first.AtlasUV.w + first.AtlasUV.y - 1.f;
+			fubo.u_LightViewProj = toAtlas * first.ViewProj;
+			fubo.u_ShadowMapEnabled = 1;
+		}
+		fubo.u_ShadowMapSize = shadowTex ? glm::vec2(shadowTex->GetWidth(), shadowTex->GetHeight()) : glm::vec2(1.f);
 		fubo.u_LightSize = 50.0f;
 		fubo.iblSpecularWeight = frameData.IBLSpecularWeight;
 		fubo.hasNormalMap = 0;
@@ -139,6 +154,7 @@ public:
 
 	void BindFrameDescriptors(RHIDescriptorSet& descriptors) const
 	{
+		if (m_CascadeUBO) descriptors.BindUniformBuffer(0, m_CascadeUBO);
 		descriptors.BindUniformBuffer(1, m_FrameUBO);
 		descriptors.BindUniformBuffer(2, m_CameraUBO);
 	}
@@ -288,6 +304,9 @@ private:
 		BindDeclaredFrameDescriptors(state);
 		for (const auto& block : reflection.UniformBlocks)
 		{
+			if (!m_GBuffer && block.Set == 0 && block.Binding == 0 &&
+				block.Name == "PerPass_DirectionalCSM" && block.Size == sizeof(DirectionalCSM::Uniforms))
+				continue;
 			if (block.Set == 0 && (block.Binding == 1 || block.Binding == 2))
 				continue;
 			if (block.Set != 0 || block.Binding < 3 || block.Size == 0)
@@ -371,6 +390,7 @@ private:
     void BindDeclaredFrameDescriptors(ShaderState& state) const
     {
         const auto& reflection = state.shader->GetReflection();
+        if (m_CascadeUBO && reflection.FindUniformBlock(0)) state.descriptors->BindUniformBuffer(0, m_CascadeUBO);
         if (reflection.FindUniformBlock(1)) state.descriptors->BindUniformBuffer(1, m_FrameUBO);
         if (reflection.FindUniformBlock(2)) state.descriptors->BindUniformBuffer(2, m_CameraUBO);
         if (reflection.FindStorageBlock(4)) state.descriptors->BindStorageBuffer(4, m_LocalLights);
@@ -441,6 +461,7 @@ private:
 
 	Ref<RHIBuffer> m_CameraUBO;
 	Ref<RHIBuffer> m_FrameUBO;
+	Ref<RHIBuffer> m_CascadeUBO;
 	Ref<RHIBuffer> m_NormalMapUBO;
 	Ref<RHIBuffer> m_LocalLights;
 	Ref<RHITexture2D> m_DefaultTex;

@@ -47,6 +47,9 @@ layout(location = 3) in vec4 v_PreviousClipPos;
 layout(location = 4) in vec3 v_WorldPos;
 
 #include "include/PBR.glsl"
+#define TS_CSM_FORWARD
+layout(binding = 13) uniform sampler2D u_ShadowMap;
+#include "include/DirectionalCSM.glsl"
 layout(std430, binding = 4) readonly buffer ForwardLocalLights
 {
     Light localLights[];
@@ -118,7 +121,7 @@ void main()
         ? EvalPreviewIBL(surf, 0.5, ao)
         : EvaluateAmbient(surf,lightColor.rgb*ambientStrength) * ao;
     for (int i=0;i<localLights.length();++i)
-        color += PBREvaluateLight(localLights[i],surf,0.5);
+        color += DirectLightVisibility(localLights[i], surf) * PBREvaluateLight(localLights[i],surf,0.5);
     FragColor = vec4(color, 1.0);
 
     vec2 currentNDC = v_CurrentClipPos.xy / v_CurrentClipPos.w;

@@ -12,6 +12,7 @@
 #include<Core/Material.h>
 #include<DDGI/DDGI.h>
 #include<Pipeline/IBL/IBLBaker.h>
+#include "Pipeline/Passes/DirectionalCascades.h"
 #include<set>
 #include<algorithm>
 #include<Pipeline/RenderGraph.h>
@@ -122,12 +123,14 @@ struct RGFrameData
 
 	void EndModelFrame() { m_PreviousModels.swap(m_CurrentModels); }
 
+	DirectionalCSM::Uniforms DirectionalCascades{};
+	entt::entity ShadowedDirectional = entt::null;
 	bool HasShadowMap = false;
 	bool HasComplexGBufferPixels = false;
 	bool AOMultiBounceEnabled = false;
 	std::vector<RGShadowSlot> ShadowSlots;
 	// Maps light entt::entity -> starting index in ShadowSlots (-1 if no shadow).
-	// Directional / Spot consume 1 slot; Point consumes 6 consecutive slots (+X,-X,+Y,-Y,+Z,-Z).
+	// The primary directional uses 4 slots, Spot uses 1, Point uses 6 consecutive slots (+X,-X,+Y,-Y,+Z,-Z).
 	std::unordered_map<uint32_t, int32_t> LightShadowSlot;
 
 	int32_t FindShadowSlot(entt::entity entity) const
