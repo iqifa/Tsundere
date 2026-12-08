@@ -95,6 +95,7 @@ private:
 	RenderPassManager m_PassManager;  // Pass 管理器
 	RenderGraphViewer m_GraphViewer;  // Window -> Render Graph
 	bool m_GeometryMSAAEnabled = true;
+	bool m_ClusteredLights = true;
 	bool m_TAAOutputAvailable = false;
 
 
