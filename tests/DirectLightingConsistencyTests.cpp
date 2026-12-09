@@ -186,6 +186,7 @@ int main() { try {
                       "res/shaders/MaterialTest.shader","res/shaders/SceneModelPreview.shader",
                       "res/shaders/DeferredLight.shader","res/shaders/DeferredDirectionalComplex.shader",
                       "res/shaders/DeferredTileLightSimple.shader","res/shaders/DeferredTileLightComplex.shader",
+                      "res/shaders/DeferredLocalLightSimple.shader","res/shaders/DeferredLocalLightComplex.shader",
                       "res/shaders/IBLBrdfLUT.shader","res/shaders/PathTraceBVH.shader",
                       "tests/shaders/DirectLightingPT.shader"})
             Require(CompileShaderFile(path,target).Success,path);
@@ -205,7 +206,7 @@ int main() { try {
     glUseProgram(forward);
     glUniformMatrix4fv(glGetUniformLocation(forward,"pc.model"),1,GL_FALSE,&identity[0][0]);
     glUniformMatrix4fv(glGetUniformLocation(forward,"pc.prevModel"),1,GL_FALSE,&identity[0][0]);
-    GLuint buffers[8];glGenBuffers(8,buffers);
+    GLuint buffers[9];glGenBuffers(9,buffers);
     auto upload=[&](int i,GLenum target,int binding,const void* data,size_t size) {
         glBindBuffer(target,buffers[i]);glBufferData(target,size,data,GL_DYNAMIC_DRAW);glBindBufferBase(target,binding,buffers[i]);
     };
@@ -226,6 +227,14 @@ int main() { try {
     glm::vec3 base(0.6f,0.2f,0.08f);
     std::vector<LightData> lights;
     DirectionalCSM::Uniforms cascades{};
+    struct TestLocalShadowUniforms {
+        std::array<glm::mat4, 16> viewProj{};
+        std::array<glm::vec4, 16> atlasUV{};
+        glm::ivec4 slotCount{0};
+        std::array<glm::ivec4, 32> lightShadowSlot{};
+    } localShadows{};
+    for (auto& v : localShadows.lightShadowSlot) v = glm::ivec4(-1);
+    GLuint localShadowAtlas = white;
     // Four small tiles with alternating blocker and clear depth.
     std::array<unsigned char, 8*8*4> atlasDepth{};
     for (int y=0; y<8; ++y)
@@ -249,7 +258,9 @@ int main() { try {
             data[34]=1;data[42]=float(lights.size());upload(4,GL_UNIFORM_BUFFER,0,data.data(),sizeof(data));glUseProgram(deferred);
         }
         upload(7, GL_UNIFORM_BUFFER, isForward ? 0 : 6, &cascades, sizeof(cascades));
+        upload(8, GL_UNIFORM_BUFFER, 7, &localShadows, sizeof(localShadows));
         glActiveTexture(GL_TEXTURE0 + (isForward ? 13 : 20)); glBindTexture(GL_TEXTURE_2D, atlas);
+        glActiveTexture(GL_TEXTURE21); glBindTexture(GL_TEXTURE_2D, localShadowAtlas);
         glDrawArrays(GL_TRIANGLES,0,3);glm::vec4 c;glReadBuffer(GL_COLOR_ATTACHMENT0);glReadPixels(0,0,1,1,GL_RGBA,GL_FLOAT,&c[0]);
         return glm::vec3(c);
     };
@@ -337,6 +348,233 @@ int main() { try {
     cascades = {};
     lights = {sun};
     Close(raster(false,0,0.5f), singleDirectional, 0.001f, "CSM disabled after graph rebuild");
+    // Grazing 65-degree sloped receiver rasterized into a real CSM depth atlas must not self-shadow,
+    // while an actual occluder in front of it must still cast a full shadow.
+    {
+        constexpr int slopeTile = 256;
+        constexpr int slopeAtlas = slopeTile * 2;
+        const glm::mat4 slopeView = glm::lookAtRH(glm::vec3(0, 0, 2), glm::vec3(0, 0, 0), glm::vec3(0, 1, 0));
+        const glm::mat4 slopeProj = glm::perspectiveRH_NO(glm::radians(45.f), 16.f / 9.f, 0.1f, 300.f);
+        auto slopeCSM = DirectionalCSM::Fit(slopeView, slopeProj, 0.1f, 50.f, {0, 0, -1}, slopeTile, 40.f);
+        for (int i = 0; i < 4; ++i)
+            slopeCSM.atlasUV[i] = {0.5f, 0.5f, 0.5f * (i % 2), 0.5f * (i / 2)};
+
+        const glm::vec3 slopeN = glm::normalize(glm::vec3(std::sin(glm::radians(65.f)), 0.f, std::cos(glm::radians(65.f))));
+        const glm::vec3 t1(0.f, 1.f, 0.f);
+        const glm::vec3 t2 = glm::normalize(glm::cross(slopeN, t1));
+        const float half = 2.0f;
+        const glm::vec3 p0 = -half * t1 - half * t2;
+        const glm::vec3 p1 =  half * t1 - half * t2;
+        const glm::vec3 p2 =  half * t1 + half * t2;
+        const glm::vec3 p3 = -half * t1 + half * t2;
+        const glm::vec3 slopeQuad[6] = {p0, p1, p2, p0, p2, p3};
+        const glm::vec3 blockerQuad[6] = {
+            {-1,-1,0.5f}, {1,-1,0.5f}, {1,1,0.5f},
+            {-1,-1,0.5f}, {1, 1,0.5f}, {-1,1,0.5f}
+        };
+
+        const GLuint shadowProg = Program("res/shaders/ShadowMapDepth.shader");
+        GLuint sfbo = 0, sdepth = 0, svao = 0, svbo = 0, svp = 0;
+        glGenFramebuffers(1, &sfbo);
+        glGenTextures(1, &sdepth);
+        glBindTexture(GL_TEXTURE_2D, sdepth);
+        glTexStorage2D(GL_TEXTURE_2D, 1, GL_DEPTH_COMPONENT32F, slopeAtlas, slopeAtlas);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glBindFramebuffer(GL_FRAMEBUFFER, sfbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, sdepth, 0);
+        glDrawBuffer(GL_NONE); glReadBuffer(GL_NONE);
+        Require(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE, "CSM slope depth FBO");
+
+        glGenVertexArrays(1, &svao); glBindVertexArray(svao);
+        glGenBuffers(1, &svbo); glBindBuffer(GL_ARRAY_BUFFER, svbo);
+        glEnableVertexAttribArray(0); glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, nullptr);
+        glGenBuffers(1, &svp); glBindBuffer(GL_UNIFORM_BUFFER, svp);
+
+        auto renderSlopeAtlas = [&](bool withBlocker) {
+            glBindFramebuffer(GL_FRAMEBUFFER, sfbo);
+            glUseProgram(shadowProg);
+            glUniformMatrix4fv(glGetUniformLocation(shadowProg, "pc.model"), 1, GL_FALSE, &identity[0][0]);
+            glBindVertexArray(svao);
+            glBindBufferBase(GL_UNIFORM_BUFFER, 0, svp);
+            glClipControl(GL_LOWER_LEFT, GL_ZERO_TO_ONE);
+            glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LESS);
+            glClearDepth(1.0); glClear(GL_DEPTH_BUFFER_BIT);
+            glEnable(GL_SCISSOR_TEST);
+            for (int i = 0; i < 4; ++i) {
+                const int ox = (i % 2) * slopeTile, oy = (i / 2) * slopeTile;
+                glViewport(ox, oy, slopeTile, slopeTile);
+                glScissor(ox, oy, slopeTile, slopeTile);
+                glBindBuffer(GL_UNIFORM_BUFFER, svp);
+                glBufferData(GL_UNIFORM_BUFFER, sizeof(glm::mat4), &slopeCSM.viewProj[i], GL_DYNAMIC_DRAW);
+                glBindBuffer(GL_ARRAY_BUFFER, svbo);
+                glBufferData(GL_ARRAY_BUFFER, sizeof(slopeQuad), slopeQuad, GL_DYNAMIC_DRAW);
+                glDrawArrays(GL_TRIANGLES, 0, 6);
+                if (withBlocker) {
+                    glBufferData(GL_ARRAY_BUFFER, sizeof(blockerQuad), blockerQuad, GL_DYNAMIC_DRAW);
+                    glDrawArrays(GL_TRIANGLES, 0, 6);
+                }
+            }
+            glDisable(GL_SCISSOR_TEST); glDisable(GL_DEPTH_TEST);
+            glClipControl(GL_LOWER_LEFT, GL_NEGATIVE_ONE_TO_ONE);
+            glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+            glViewport(0, 0, 1, 1);
+            glBindVertexArray(vao);
+        };
+
+        auto evalSlopeDeferred = [&](bool shadowed) {
+            auto l = directional; l.params.w = shadowed ? 1.f : 0.f;
+            lights = {l};
+            upload(3, GL_SHADER_STORAGE_BUFFER, 1, lights.data(), lights.size() * sizeof(LightData));
+            glVertexAttrib2f(1, 0.5f, 0.5f);
+            setTexture(inputs[0], glm::vec4(slopeN, 0.f), 10);
+            setTexture(inputs[1], glm::vec4(base, 1.f), 11);
+            setTexture(inputs[2], {0.f, 0.5f, 0.f, 0.f}, 12);
+            setTexture(inputs[3], glm::vec4(0.5f), 13);
+            setTexture(inputs[4], glm::vec4(0.f), 14);
+            setTexture(inputs[5], glm::vec4(0.f), 15);
+            std::array<float, 48> data{}; std::memcpy(data.data(), &identity, sizeof(identity));
+            data[34] = 1.f; data[42] = 1.f;
+            upload(4, GL_UNIFORM_BUFFER, 0, data.data(), sizeof(data));
+            upload(7, GL_UNIFORM_BUFFER, 6, &slopeCSM, sizeof(slopeCSM));
+            glActiveTexture(GL_TEXTURE20); glBindTexture(GL_TEXTURE_2D, sdepth);
+            glUseProgram(deferred);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+            glm::vec4 c; glReadBuffer(GL_COLOR_ATTACHMENT0); glReadPixels(0, 0, 1, 1, GL_RGBA, GL_FLOAT, &c[0]);
+            return glm::vec3(c);
+        };
+
+        renderSlopeAtlas(false);
+        const glm::vec3 unshadowedSlope = evalSlopeDeferred(false);
+        const glm::vec3 selfShadowedSlope = evalSlopeDeferred(true);
+        Close(selfShadowedSlope, unshadowedSlope, 0.001f, "CSM 65-deg slope self-shadow acne");
+
+        renderSlopeAtlas(true);
+        const glm::vec3 blockedSlope = evalSlopeDeferred(true);
+        Close(blockedSlope, glm::vec3(0.f), 0.001f, "CSM occluder shadow on sloped receiver");
+
+        glDeleteBuffers(1, &svp); glDeleteBuffers(1, &svbo); glDeleteVertexArrays(1, &svao);
+        glDeleteFramebuffers(1, &sfbo); glDeleteTextures(1, &sdepth); glDeleteProgram(shadowProg);
+    }
+    // Local light (Spot & Point) shadow atlas sampling: sloped receiver stays unshadowed,
+    // real occluder casts shadow, and unshadowed lights remain unaffected (forward & deferred).
+    {
+        constexpr int ltile = 128;
+        constexpr int latlas = ltile * 4;
+        const GLuint shadowProg = Program("res/shaders/ShadowMapDepth.shader");
+        GLuint lfbo = 0, ldepth = 0, lvao = 0, lvbo = 0, lvp = 0;
+        glGenFramebuffers(1, &lfbo);
+        glGenTextures(1, &ldepth);
+        glBindTexture(GL_TEXTURE_2D, ldepth);
+        glTexStorage2D(GL_TEXTURE_2D, 1, GL_DEPTH_COMPONENT32F, latlas, latlas);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glBindFramebuffer(GL_FRAMEBUFFER, lfbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, ldepth, 0);
+        glDrawBuffer(GL_NONE); glReadBuffer(GL_NONE);
+        Require(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE, "Local shadow depth FBO");
+
+        glGenVertexArrays(1, &lvao); glBindVertexArray(lvao);
+        glGenBuffers(1, &lvbo); glBindBuffer(GL_ARRAY_BUFFER, lvbo);
+        glEnableVertexAttribArray(0); glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, nullptr);
+        glGenBuffers(1, &lvp); glBindBuffer(GL_UNIFORM_BUFFER, lvp);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glViewport(0, 0, 1, 1);
+        glBindVertexArray(vao);
+
+        LightData testSpot = spot;
+        testSpot.position = {0.f, 0.f, 2.f, 2.f};
+        testSpot.direction = {0.f, 0.f, -1.f, 0.f};
+        testSpot.params = {8.f, 2.f, 20.f, 35.f};
+
+        LightData testPoint = point;
+        testPoint.position = {0.f, 0.f, 2.f, 1.f};
+        testPoint.params = {8.f, 2.f, 0.f, 0.f};
+
+        // Slot 0 = Spot, Slots 1..6 = Point (+X,-X,+Y,-Y,+Z,-Z)
+        std::array<glm::mat4, 7> vps{};
+        vps[0] = glm::perspectiveRH_ZO(glm::radians(70.f), 1.f, 0.1f, 8.f) *
+                 glm::lookAt(glm::vec3(0, 0, 2), glm::vec3(0, 0, 1), glm::vec3(0, 1, 0));
+        const glm::vec3 dirs[6] = {{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
+        const glm::vec3 ups[6]  = {{0,1,0},{0,1,0},{0,0,-1},{0,0,1},{0,1,0},{0,1,0}};
+        const glm::mat4 pProj = glm::perspectiveRH_ZO(glm::radians(90.f), 1.f, 0.1f, 8.f);
+        for (int f = 0; f < 6; ++f)
+            vps[1 + f] = pProj * glm::lookAt(glm::vec3(0, 0, 2), glm::vec3(0, 0, 2) + dirs[f], ups[f]);
+
+        const glm::vec3 receiverQuad[6] = {
+            {-2,-2,0},{2,-2,0},{2,2,0}, {-2,-2,0},{2,2,0},{-2,2,0}
+        };
+        const glm::vec3 occluderQuad[6] = {
+            {-1,-1,1},{1,-1,1},{1,1,1}, {-1,-1,1},{1,1,1},{-1,1,1}
+        };
+
+        auto renderLocalAtlas = [&](bool withOccluder) {
+            glBindFramebuffer(GL_FRAMEBUFFER, lfbo);
+            glUseProgram(shadowProg);
+            glUniformMatrix4fv(glGetUniformLocation(shadowProg, "pc.model"), 1, GL_FALSE, &identity[0][0]);
+            glBindVertexArray(lvao);
+            glBindBufferBase(GL_UNIFORM_BUFFER, 0, lvp);
+            glClipControl(GL_LOWER_LEFT, GL_ZERO_TO_ONE);
+            glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LESS);
+            glClearDepth(1.0); glClear(GL_DEPTH_BUFFER_BIT);
+            glEnable(GL_SCISSOR_TEST);
+            for (int s = 0; s < 7; ++s) {
+                const int ox = (s % 4) * ltile, oy = (s / 4) * ltile;
+                glViewport(ox, oy, ltile, ltile);
+                glScissor(ox, oy, ltile, ltile);
+                glBindBuffer(GL_UNIFORM_BUFFER, lvp);
+                glBufferData(GL_UNIFORM_BUFFER, sizeof(glm::mat4), &vps[s], GL_DYNAMIC_DRAW);
+                glBindBuffer(GL_ARRAY_BUFFER, lvbo);
+                glBufferData(GL_ARRAY_BUFFER, sizeof(receiverQuad), receiverQuad, GL_DYNAMIC_DRAW);
+                glDrawArrays(GL_TRIANGLES, 0, 6);
+                if (withOccluder) {
+                    glBufferData(GL_ARRAY_BUFFER, sizeof(occluderQuad), occluderQuad, GL_DYNAMIC_DRAW);
+                    glDrawArrays(GL_TRIANGLES, 0, 6);
+                }
+            }
+            glDisable(GL_SCISSOR_TEST); glDisable(GL_DEPTH_TEST);
+            glClipControl(GL_LOWER_LEFT, GL_NEGATIVE_ONE_TO_ONE);
+            glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+            glViewport(0, 0, 1, 1);
+            glBindVertexArray(vao);
+        };
+
+        localShadowAtlas = ldepth;
+        for (int s = 0; s < 7; ++s) {
+            localShadows.viewProj[s] = vps[s];
+            localShadows.atlasUV[s] = {0.25f, 0.25f, 0.25f * (s % 4), 0.25f * (s / 4)};
+        }
+
+        // Unshadowed references (slotCount = 0)
+        localShadows.slotCount = glm::ivec4(0);
+        lights = {testSpot};
+        const glm::vec3 spotRef = raster(false, 0, 0.5f);
+        lights = {testPoint};
+        const glm::vec3 pointRef = raster(false, 0, 0.5f);
+
+        // Enable local shadow slots: light 0 -> spot (slot 0), light 1 -> point (slot 1), light 2 -> unshadowed (-1)
+        localShadows.slotCount = glm::ivec4(7, 0, 0, 0);
+        localShadows.lightShadowSlot[0] = glm::ivec4(0, 1, -1, -1);
+
+        renderLocalAtlas(false);
+        for (bool isFwd : {false, true}) {
+            lights = {testSpot, testPoint, testSpot};
+            Close(raster(isFwd, 0, 0.5f), 2.f * spotRef + pointRef, 0.002f, "Local spot/point self-shadow");
+        }
+
+        renderLocalAtlas(true);
+        for (bool isFwd : {false, true}) {
+            lights = {testSpot, testPoint, testSpot};
+            // Light 0 (spot) & Light 1 (point) are occluded; Light 2 (unshadowed spot) still illuminates.
+            Close(raster(isFwd, 0, 0.5f), spotRef, 0.002f, "Local spot/point occluder shadow");
+        }
+
+        localShadows = {};
+        for (auto& v : localShadows.lightShadowSlot) v = glm::ivec4(-1);
+        localShadowAtlas = white;
+        glDeleteBuffers(1, &lvp); glDeleteBuffers(1, &lvbo); glDeleteVertexArrays(1, &lvao);
+        glDeleteFramebuffers(1, &lfbo); glDeleteTextures(1, &ldepth); glDeleteProgram(shadowProg);
+    }
     lights={directional};lights[0].color.w=100;
     GLuint hdr=Texture(GL_RGBA16F);glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,hdr,0);
     auto bright=raster(true,0,0.5f);Require(bright.x>1,"Forward HDR clipped");Close(bright,trace(0,0.5f,1),0.001f,"Forward HDR precision");

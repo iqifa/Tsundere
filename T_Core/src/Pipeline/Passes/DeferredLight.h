@@ -70,6 +70,7 @@ public:
 		: m_Scene(std::move(scene)), m_FrameData(std::move(frameData))
 	{
 		m_CascadeUBO = RHIBuffer::Create({ sizeof(DirectionalCSM::Uniforms), BufferUsage::Uniform, true, nullptr });
+		m_LocalShadowUBO = RHIBuffer::Create({ sizeof(LocalShadowUniforms), BufferUsage::Uniform, true, nullptr });
 		constexpr uint32_t maxDrawObjects = 16;
 		m_DeferredLightingUBO = RHIBuffer::Create(BufferDesc{
 			sizeof(DeferredLightDrawUBO) * maxDrawObjects, BufferUsage::Uniform, true, nullptr });
@@ -96,6 +97,7 @@ public:
 	void Setup(RenderGraphBuilder& builder) override
 	{
 		m_ShadowAtlas = builder.ReadTexture("ShadowMap.Depth");
+		m_LocalShadowAtlas = builder.ReadTexture("LocalShadowMap.Depth");
 		m_Albedo = builder.ReadTexture("Gbuffer.SceneColor");
 		m_Velocity = builder.ReadTexture("Gbuffer.Velocity");
 		m_Dep_Stencil = builder.ReadTexture("Gbuffer.Depth");
@@ -158,13 +160,18 @@ public:
 		const auto& frameCamera = m_FrameData->Camera;
 
 		auto* atlas = m_ShadowAtlas.id != InvalidResourceId ? context.GetTexture(m_ShadowAtlas) : nullptr;
+		auto* localAtlas = m_LocalShadowAtlas.id != InvalidResourceId ? context.GetTexture(m_LocalShadowAtlas) : nullptr;
 		const auto& cascades = m_FrameData->DirectionalCascades;
 		m_CascadeUBO->Upload(&cascades, sizeof(cascades));
+		std::vector<entt::entity> gatheredEntities;
+		const auto gathered = GatherLocalLights(*m_Scene, true, atlas ? m_FrameData->ShadowedDirectional : entt::null, &gatheredEntities);
 		std::vector<DeferredGPULight> lights;
+		std::vector<entt::entity> lightEntities;
 		glm::vec3 ambient(0.0f);
 		bool hasAmbient = false;
-		for (const auto& light : GatherLocalLights(*m_Scene, true, atlas ? m_FrameData->ShadowedDirectional : entt::null))
+		for (size_t idx = 0; idx < gathered.size(); ++idx)
 		{
+			const auto& light = gathered[idx];
 			const int type = static_cast<int>(light.positionType.w + 0.5f);
 			if (!hasAmbient && type == 0)
 			{
@@ -177,7 +184,10 @@ public:
 				continue;
 #endif
 			lights.push_back({ light.directionAmbient, light.colorIntensity, light.positionType, light.params });
+			lightEntities.push_back(gatheredEntities[idx]);
 		}
+		const auto localShadows = m_FrameData->BuildLocalShadowUniforms(lightEntities, localAtlas != nullptr);
+		m_LocalShadowUBO->Upload(&localShadows, sizeof(localShadows));
 
 		if (lights.size() > m_LightCapacity)
 		{
@@ -242,6 +252,10 @@ public:
 		m_DeferredDescriptorSet->BindTexture(19, brdfLutTex, 19);
 		m_DeferredDescriptorSet->BindUniformBuffer(6, m_CascadeUBO);
 		m_DeferredDescriptorSet->BindTexture(20, atlas ? atlas : m_DefaultTex.get(), 20);
+#if TS_DEFERRED_LIGHT_MODE == TS_DEFERRED_LIGHT_MODE_UBER
+		m_DeferredDescriptorSet->BindUniformBuffer(7, m_LocalShadowUBO);
+		m_DeferredDescriptorSet->BindTexture(21, localAtlas ? localAtlas : m_DefaultTex.get(), 21);
+#endif
 		m_DeferredDescriptorSet->Apply(0);
 
 		cmd.BindPipeline(m_DeferredPipeline);
@@ -399,6 +413,10 @@ private:
 			m_DeferredDescriptorSet->BindTexture(19, m_DefaultTex, 19);
 			m_DeferredDescriptorSet->BindUniformBuffer(6, m_CascadeUBO);
 			m_DeferredDescriptorSet->BindTexture(20, m_DefaultTex, 20);
+#if TS_DEFERRED_LIGHT_MODE == TS_DEFERRED_LIGHT_MODE_UBER
+			m_DeferredDescriptorSet->BindUniformBuffer(7, m_LocalShadowUBO);
+			m_DeferredDescriptorSet->BindTexture(21, m_DefaultTex, 21);
+#endif
 			m_DeferredDescriptorSet->MarkBindingAsDynamic(0);
 		}
 		else
@@ -529,7 +547,9 @@ private:
 	Ref<RGFrameData> m_FrameData;
 
 	RGTextureHandle m_ShadowAtlas;
+	RGTextureHandle m_LocalShadowAtlas;
 	Ref<RHIBuffer> m_CascadeUBO;
+	Ref<RHIBuffer> m_LocalShadowUBO;
 	Ref<RHIBuffer> m_DeferredLightingUBO;
 	Ref<RHIBuffer> m_LightsData;
 	uint32_t m_LightCapacity = 128;
@@ -595,6 +615,8 @@ public:
 	{
 		m_LightingUBO = RHIBuffer::Create(BufferDesc{
 			sizeof(DeferredLightDrawUBO), BufferUsage::Uniform, true, nullptr });
+		m_LocalShadowUBO = RHIBuffer::Create(BufferDesc{
+			sizeof(LocalShadowUniforms), BufferUsage::Uniform, true, nullptr });
 		m_LocalLightsData = RHIBuffer::Create(BufferDesc{
 			m_LightCapacity * static_cast<uint32_t>(sizeof(DeferredGPULight)), BufferUsage::Storage, true, nullptr });
 
@@ -611,12 +633,14 @@ public:
 		{
 			m_DescriptorSet->BindUniformBuffer(0, m_LightingUBO);
 			m_DescriptorSet->BindStorageBuffer(1, m_LocalLightsData);
+			m_DescriptorSet->BindUniformBuffer(7, m_LocalShadowUBO);
 			m_DescriptorSet->BindTexture(10, m_DefaultTex, 10);
 			m_DescriptorSet->BindTexture(11, m_DefaultTex, 11);
 			m_DescriptorSet->BindTexture(12, m_DefaultTex, 12);
 			m_DescriptorSet->BindTexture(13, m_DefaultTex, 13);
 			m_DescriptorSet->BindTexture(14, m_DefaultTex, 14);
 			m_DescriptorSet->BindTexture(15, m_DefaultTex, 15);
+			m_DescriptorSet->BindTexture(21, m_DefaultTex, 21);
 		}
 
 		BuildVolumeMeshes();
@@ -639,6 +663,7 @@ public:
 		m_Velocity = builder.ReadTexture("Gbuffer.Velocity");
 		m_Depth = builder.ReadTexture("Gbuffer.Depth", RGAccess::CopySrc);
 		m_Light = builder.ReadTexture("DeferredLight.Light", RGAccess::RenderTarget);
+		m_LocalShadowAtlas = builder.ReadTexture("LocalShadowMap.Depth");
 
 		// Copy Gbuffer.Depth into a sampled texture so fragment shaders reconstruct
 		// world position without a GL feedback loop or Vulkan layout conflict while
@@ -730,12 +755,19 @@ public:
 
 	void Execute(RenderGraphContext& context) override
 	{
+		std::vector<entt::entity> gatheredEntities;
+		const auto gathered = GatherLocalLights(*m_Scene, false, entt::null, &gatheredEntities);
 		std::vector<DeferredGPULight> localLights;
-		for (const auto& light : GatherLocalLights(*m_Scene, false))
+		std::vector<entt::entity> localLightEntities;
+		for (size_t idx = 0; idx < gathered.size(); ++idx)
 		{
+			const auto& light = gathered[idx];
 			const int type = static_cast<int>(light.positionType.w + 0.5f);
 			if ((type == 1 || type == 2) && light.colorIntensity.w > 0.0f && light.params.x > 0.0f)
+			{
 				localLights.push_back({ light.directionAmbient, light.colorIntensity, light.positionType, light.params });
+				localLightEntities.push_back(gatheredEntities[idx]);
+			}
 		}
 		if (localLights.empty())
 			return;
@@ -768,16 +800,22 @@ public:
 		RHITexture2D* depthCopyTex = context.GetTexture(m_DepthCopy);
 		RHITexture2D* emissiveTex = context.GetTexture(m_Emissive);
 		RHITexture2D* velocityTex = context.GetTexture(m_Velocity);
+		RHITexture2D* localShadowTex = m_LocalShadowAtlas.id != InvalidResourceId
+			? context.GetTexture(m_LocalShadowAtlas) : nullptr;
+		const auto localShadows = m_FrameData->BuildLocalShadowUniforms(localLightEntities, localShadowTex != nullptr);
+		m_LocalShadowUBO->Upload(&localShadows, sizeof(localShadows));
 
 		m_DescriptorSet->Reset();
 		m_DescriptorSet->BindUniformBuffer(0, m_LightingUBO);
 		m_DescriptorSet->BindStorageBuffer(1, m_LocalLightsData);
+		m_DescriptorSet->BindUniformBuffer(7, m_LocalShadowUBO);
 		m_DescriptorSet->BindTexture(10, normalTex ? normalTex : m_DefaultTex.get(), 10);
 		m_DescriptorSet->BindTexture(11, albedoTex ? albedoTex : m_DefaultTex.get(), 11);
 		m_DescriptorSet->BindTexture(12, mrTex ? mrTex : m_DefaultTex.get(), 12);
 		m_DescriptorSet->BindTexture(13, depthCopyTex ? depthCopyTex : m_DefaultTex.get(), 13);
 		m_DescriptorSet->BindTexture(14, emissiveTex ? emissiveTex : m_DefaultTex.get(), 14);
 		m_DescriptorSet->BindTexture(15, velocityTex ? velocityTex : m_DefaultTex.get(), 15);
+		m_DescriptorSet->BindTexture(21, localShadowTex ? localShadowTex : m_DefaultTex.get(), 21);
 		m_DescriptorSet->Apply(0);
 
 		auto& cmd = context.GetCmd();
@@ -976,6 +1014,7 @@ private:
 	Ref<RGFrameData> m_FrameData;
 
 	Ref<RHIBuffer> m_LightingUBO;
+	Ref<RHIBuffer> m_LocalShadowUBO;
 	Ref<RHIBuffer> m_LocalLightsData;
 	uint32_t m_LightCapacity = 128;
 
@@ -999,7 +1038,7 @@ private:
 	Ref<RHIBuffer> m_QuadVB, m_QuadIB;
 
 	RGTextureHandle m_Normal, m_Albedo, m_MetallicRoughness, m_Emissive, m_Velocity;
-	RGTextureHandle m_Depth, m_DepthCopy, m_Light;
+	RGTextureHandle m_Depth, m_DepthCopy, m_Light, m_LocalShadowAtlas;
 
 	uint32_t m_Width = 1920;
 	uint32_t m_Height = 1080;
@@ -1027,6 +1066,7 @@ public:
 			builder.ReadTexture("Gbuffer.Velocity", RGAccess::CopySrc),
 			builder.ReadTexture("Gbuffer.Depth", RGAccess::CopySrc) };
 		m_Shadow = builder.ReadTexture("ShadowMap.Depth");
+		m_LocalShadow = builder.ReadTexture("LocalShadowMap.Depth");
 		m_AO = builder.ReadTexture("GTAO.AO");
 		if (m_AO.id == InvalidResourceId)
 			m_AO = builder.ReadTexture("SSAO.AO");
@@ -1077,12 +1117,13 @@ public:
 
 	void Execute(RenderGraphContext& context) override
 	{
-		const ForwardMeshRenderer::Textures textures{
+		ForwardMeshRenderer::Textures textures{
 			m_Shadow.id != InvalidResourceId ? context.GetTexture(m_Shadow) : nullptr,
 			nullptr,
 			nullptr,
 			m_AO.id != InvalidResourceId ? context.GetTexture(m_AO) : nullptr };
-		m_Renderer.UploadFrame(*m_Scene, *m_FrameData, textures.shadow);
+		textures.localShadow = m_LocalShadow.id != InvalidResourceId ? context.GetTexture(m_LocalShadow) : nullptr;
+		m_Renderer.UploadFrame(*m_Scene, *m_FrameData, textures.shadow, false, textures.localShadow);
 		auto& cmd = context.GetCmd();
 		cmd.SetDepthTest(true);
 		cmd.SetDepthFunc(CompareOp::LessEqual);
@@ -1102,6 +1143,7 @@ private:
 	ForwardMeshRenderer m_Renderer;
 	std::array<RGTextureHandle, 3> m_Inputs{}, m_Outputs{};
 	RGTextureHandle m_Shadow;
+	RGTextureHandle m_LocalShadow;
 	RGTextureHandle m_AO;
 	uint32_t m_Width = 0, m_Height = 0;
 };

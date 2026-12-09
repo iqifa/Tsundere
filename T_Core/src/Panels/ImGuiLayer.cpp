@@ -16,7 +16,13 @@ bool& EditorWindows::Skybox()
 
 bool& EditorWindows::ShadowMap()
 {
-    static bool open = true;
+    static bool open = false;
+    return open;
+}
+
+bool& EditorWindows::LocalShadowMap()
+{
+    static bool open = false;
     return open;
 }
 
@@ -178,7 +184,8 @@ namespace Engine
             if (ImGui::BeginMenu("Window"))
             {
                 ImGui::MenuItem("Console", nullptr, &EditorWindows::Console());
-                ImGui::MenuItem("Shadow Map", nullptr, &EditorWindows::ShadowMap());
+                ImGui::MenuItem("Shadow Map (CSM)", nullptr, &EditorWindows::ShadowMap());
+                ImGui::MenuItem("Local Shadow Map", nullptr, &EditorWindows::LocalShadowMap());
                 ImGui::MenuItem("Skybox", nullptr, &EditorWindows::Skybox());
                 ImGui::MenuItem("Render Graph", nullptr, &EditorWindows::RenderGraph());
                 ImGui::MenuItem("Profiler", nullptr, &EditorWindows::Profiler());

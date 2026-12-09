@@ -25,6 +25,8 @@ void main()
 
 #define TS_GBUFFER_READ
 #include "include/DeferredShading.glsl"
+layout(binding = 21) uniform sampler2D u_LocalShadowMap;
+#include "include/LocalShadow.glsl"
 
 layout(location = 0) flat in int v_LightIndex;
 layout(location = 0) out vec4 o_Color;
@@ -63,6 +65,7 @@ void main()
     GBufferSurface g = ReadGBuffer(pixel);
     Surface surf = MakePBRSurface(worldPos, g.normal, u_ViewPos.xyz - worldPos, g.baseColor, g.metallic);
 
-    vec3 contrib = EvaluateSimpleLight(lights[v_LightIndex], surf, g.roughness);
+    float visibility = LocalLightVisibility(v_LightIndex, lights[v_LightIndex], surf);
+    vec3 contrib = visibility * EvaluateSimpleLight(lights[v_LightIndex], surf, g.roughness);
     o_Color = vec4(contrib, 0.0);
 }

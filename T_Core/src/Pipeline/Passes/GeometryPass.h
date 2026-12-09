@@ -21,6 +21,7 @@ public:
 	{
 		// 1. 读取可选的 ShadowMap 和 AO（如果不存在，返回 invalid handle）
 		m_ShadowMap = builder.ReadTexture("ShadowMap.Depth", RGAccess::ReadSRV);
+		m_LocalShadowMap = builder.ReadTexture("LocalShadowMap.Depth", RGAccess::ReadSRV);
 		m_AO = builder.ReadTexture("GTAO.AO", RGAccess::ReadSRV);
 		if (m_AO.id == InvalidResourceId)
 			m_AO = builder.ReadTexture("SSAO.AO", RGAccess::ReadSRV);
@@ -157,12 +158,15 @@ public:
 		auto& cmd = context.GetCmd();
 		RHITexture2D* shadow = m_ShadowMap.id != InvalidResourceId
 			? context.GetTexture(m_ShadowMap) : nullptr;
+		RHITexture2D* localShadow = m_LocalShadowMap.id != InvalidResourceId
+			? context.GetTexture(m_LocalShadowMap) : nullptr;
 		RHITexture2D* ao = m_AO.id != InvalidResourceId
 			? context.GetTexture(m_AO) : nullptr;
 		cmd.SetDepthTest(true);
 		cmd.SetDepthFunc(m_UsingPreZ ? CompareOp::LessEqual : CompareOp::Less);
-		m_MeshRenderer.UploadFrame(*m_Scene, *m_FrameData, shadow);
+		m_MeshRenderer.UploadFrame(*m_Scene, *m_FrameData, shadow, false, localShadow);
 		ForwardMeshRenderer::Textures textures{ shadow, nullptr, nullptr, ao };
+		textures.localShadow = localShadow;
 		if (m_FrameData && m_FrameData->IBLEnabled && m_FrameData->IBL.IsBaked())
 		{
 			const auto& maps = m_FrameData->IBL.GetMaps();
@@ -333,6 +337,7 @@ private:
 	VertexLayout m_CubeVertexLayout;
 	PipelineDesc m_CubePipelineDesc;
 	RGTextureHandle m_ShadowMap;
+	RGTextureHandle m_LocalShadowMap;
 	RGTextureHandle m_AO;
 	RGTextureHandle m_SceneColor;
 	RGTextureHandle m_Velocity;

@@ -13,9 +13,11 @@ struct LocalLightData
 static_assert(sizeof(LocalLightData) == 64);
 
 inline std::vector<LocalLightData> GatherLocalLights(const Scene& scene, bool includeDirectional = false,
-    entt::entity shadowedDirectional = entt::null)
+    entt::entity shadowedDirectional = entt::null, std::vector<entt::entity>* outEntities = nullptr)
 {
     std::vector<LocalLightData> result;
+    if (outEntities)
+        outEntities->clear();
     for (auto [id, transform, light] : scene.m_Registry.view<const Component::Transform, const Component::Light>().each())
     {
         using Type = Component::Light::LightType;
@@ -40,6 +42,8 @@ inline std::vector<LocalLightData> GatherLocalLights(const Scene& scene, bool in
 
         result.push_back({ {Component::LightDirection(transform), dirW}, {light.Color, light.Intensity},
             {transform.Position, static_cast<float>(light.type)}, params });
+        if (outEntities)
+            outEntities->push_back(id);
     }
     return result;
 }

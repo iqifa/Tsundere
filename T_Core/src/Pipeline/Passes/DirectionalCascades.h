@@ -61,8 +61,8 @@ namespace DirectionalCSM
             for (const auto& ray : rays)
                 radius = glm::max(radius, glm::max(glm::distance(ray * start, center), glm::distance(ray * end, center)));
 
-            // Leave a two-texel guard for snapping and the 3x3 PCF kernel.
-            radius = std::ceil(radius * 16.f) / 16.f * (float(tileSize) / (tileSize - 3.f));
+            // Leave a texel guard band for texel snapping, normal offset bias, and the 3x3 PCF kernel.
+            radius = std::ceil(radius * 16.f) / 16.f * (float(tileSize) / glm::max(float(tileSize) - 6.f, 1.f));
             const float texel = 2.f * radius / tileSize;
             glm::vec3 lightCenter(lightRotation * inverseView * glm::vec4(center, 1));
             lightCenter.x = std::round(lightCenter.x / texel) * texel;

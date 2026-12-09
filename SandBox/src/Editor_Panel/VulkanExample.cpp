@@ -520,7 +520,7 @@ void VulkanExampleLayer::OnImGuiRender()
 	if (EditorWindows::ShadowMap())
 	{
 		ImGui::SetNextWindowSize(ImVec2(512.0f, 560.0f), ImGuiCond_FirstUseEver);
-		if (ImGui::Begin("Shadow Map", &EditorWindows::ShadowMap()))
+		if (ImGui::Begin("Shadow Map (CSM)", &EditorWindows::ShadowMap()))
 		{
 			if (m_ShadowMapImGuiID != ImTextureID_Invalid)
 			{
@@ -541,7 +541,39 @@ void VulkanExampleLayer::OnImGuiRender()
 			}
 			else
 			{
-				ImGui::TextUnformatted("Shadow map is not ready.");
+				ImGui::TextUnformatted("CSM shadow map is not ready.");
+			}
+		}
+		ImGui::End();
+	}
+
+	if (EditorWindows::LocalShadowMap())
+	{
+		ImGui::SetNextWindowSize(ImVec2(512.0f, 560.0f), ImGuiCond_FirstUseEver);
+		if (ImGui::Begin("Local Shadow Map", &EditorWindows::LocalShadowMap()))
+		{
+			if (m_LocalShadowMapImGuiID != ImTextureID_Invalid)
+			{
+				const ImVec2 avail = ImGui::GetContentRegionAvail();
+				const float side = avail.x > 1.0f ? avail.x : 256.0f;
+				ImGui::Image(
+					m_LocalShadowMapImGuiID,
+					ImVec2(side, side),
+					ImVec2(0.0f, 1.0f),
+					ImVec2(1.0f, 0.0f));
+
+				if (m_LocalShadowMapTexture)
+				{
+					const size_t activeSlots = m_GraphFrameData ? m_GraphFrameData->ShadowSlots.size() : 0;
+					ImGui::Text("%u x %u  LocalShadowMap.ShadowVis (%zu slots)",
+						m_LocalShadowMapTexture->GetWidth(),
+						m_LocalShadowMapTexture->GetHeight(),
+						activeSlots);
+				}
+			}
+			else
+			{
+				ImGui::TextUnformatted("Local shadow map is not ready.");
 			}
 		}
 		ImGui::End();
@@ -711,6 +743,24 @@ void VulkanExampleLayer::ExecuteRenderGraph()
 
 	if (shadowMap && m_ShadowMapImGuiID == ImTextureID_Invalid)
 		m_ShadowMapImGuiID = RHIImGUIRenderer::GetTextureID(shadowMap);
+
+	RHITexture2D* localShadowMap = nullptr;
+	if (m_LocalShadowMap.id != InvalidResourceId)
+		localShadowMap = m_RenderGraph.GetExportedTexture(m_LocalShadowMap);
+
+	if (localShadowMap != m_LocalShadowMapTexture)
+	{
+		if (m_LocalShadowMapTexture)
+			RHIImGUIRenderer::ReleaseTexture(m_LocalShadowMapTexture);
+
+		m_LocalShadowMapTexture = localShadowMap;
+		m_LocalShadowMapImGuiID = localShadowMap
+			? RHIImGUIRenderer::GetTextureID(localShadowMap)
+			: ImTextureID_Invalid;
+	}
+
+	if (localShadowMap && m_LocalShadowMapImGuiID == ImTextureID_Invalid)
+		m_LocalShadowMapImGuiID = RHIImGUIRenderer::GetTextureID(localShadowMap);
 }
 
 void VulkanExampleLayer::SaveSkyboxSettings()
@@ -913,6 +963,13 @@ void VulkanExampleLayer::BuildRenderGraph(uint32_t width, uint32_t height)
 		m_ShadowMapImGuiID = ImTextureID_Invalid;
 	}
 
+	if (m_LocalShadowMapTexture)
+	{
+		RHIImGUIRenderer::ReleaseTexture(m_LocalShadowMapTexture);
+		m_LocalShadowMapTexture = nullptr;
+		m_LocalShadowMapImGuiID = ImTextureID_Invalid;
+	}
+
 	m_RenderGraph.Reset();
 
 	if (!m_GraphFrameData)
@@ -1020,6 +1077,7 @@ void VulkanExampleLayer::BuildRenderGraph(uint32_t width, uint32_t height)
     if (previewColor.id != InvalidResourceId) m_GraphFinalColor = previewColor;
 	m_GraphVelocity = m_RenderGraph.GetTextureByName(deferred ? "ForwardOpaque.Velocity" : "Geometry.Velocity");
 	m_ShadowMap = m_RenderGraph.GetTextureByName("ShadowMap.ShadowVis");
+	m_LocalShadowMap = m_RenderGraph.GetTextureByName("LocalShadowMap.ShadowVis");
 
 	m_GraphBuiltWidth = width;
 	m_GraphBuiltHeight = height;

@@ -32,6 +32,19 @@ struct RGShadowSlot
 	glm::vec4 AtlasUV = glm::vec4(1.0f, 1.0f, 0.0f, 0.0f); // xy = scale, zw = offset
 };
 
+// std140 PerPass_LocalShadows (binding 7). Zero slotCount.x disables local shadow sampling.
+struct LocalShadowUniforms
+{
+	static constexpr uint32_t MaxSlots = 16;
+	static constexpr uint32_t MaxLights = 128;
+
+	std::array<glm::mat4, MaxSlots> viewProj{};
+	std::array<glm::vec4, MaxSlots> atlasUV{};
+	glm::ivec4 slotCount{ 0 };
+	std::array<glm::ivec4, MaxLights / 4> lightShadowSlot{};
+};
+static_assert(sizeof(LocalShadowUniforms) == 1808);
+
 struct RGFrameData
 {
 	static constexpr uint32_t MaxShadowSlots = 16;
@@ -125,18 +138,43 @@ struct RGFrameData
 
 	DirectionalCSM::Uniforms DirectionalCascades{};
 	entt::entity ShadowedDirectional = entt::null;
+	bool HasDirectionalShadowMap = false;
+	bool HasLocalShadowMap = false;
 	bool HasShadowMap = false;
 	bool HasComplexGBufferPixels = false;
 	bool AOMultiBounceEnabled = false;
+	// Local light (Spot / Point) shadow slots rendered into LocalShadowMap.Depth.
 	std::vector<RGShadowSlot> ShadowSlots;
-	// Maps light entt::entity -> starting index in ShadowSlots (-1 if no shadow).
-	// The primary directional uses 4 slots, Spot uses 1, Point uses 6 consecutive slots (+X,-X,+Y,-Y,+Z,-Z).
+	// Maps local light entt::entity -> starting index in ShadowSlots (-1 if no shadow).
+	// Spot uses 1 slot, Point uses 6 consecutive slots (+X,-X,+Y,-Y,+Z,-Z).
+	// Directional CSM is stored separately in DirectionalCascades / ShadowMap.Depth.
 	std::unordered_map<uint32_t, int32_t> LightShadowSlot;
 
 	int32_t FindShadowSlot(entt::entity entity) const
 	{
 		const auto it = LightShadowSlot.find(static_cast<uint32_t>(entity));
 		return it != LightShadowSlot.end() ? it->second : -1;
+	}
+
+	LocalShadowUniforms BuildLocalShadowUniforms(const std::vector<entt::entity>& lightEntities, bool enabled) const
+	{
+		LocalShadowUniforms out{};
+		for (auto& v : out.lightShadowSlot)
+			v = glm::ivec4(-1);
+		if (!enabled || ShadowSlots.empty())
+			return out;
+
+		const uint32_t slotCount = std::min<uint32_t>(static_cast<uint32_t>(ShadowSlots.size()), LocalShadowUniforms::MaxSlots);
+		out.slotCount.x = static_cast<int32_t>(slotCount);
+		for (uint32_t s = 0; s < slotCount; ++s)
+		{
+			out.viewProj[s] = ShadowSlots[s].ViewProj;
+			out.atlasUV[s] = ShadowSlots[s].AtlasUV;
+		}
+		const uint32_t lightCount = std::min<uint32_t>(static_cast<uint32_t>(lightEntities.size()), LocalShadowUniforms::MaxLights);
+		for (uint32_t i = 0; i < lightCount; ++i)
+			out.lightShadowSlot[i / 4][i % 4] = FindShadowSlot(lightEntities[i]);
+		return out;
 	}
 
 	// Native id of the shadow map produced this frame, so the editor's debug

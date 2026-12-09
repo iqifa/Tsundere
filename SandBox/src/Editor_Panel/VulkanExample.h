@@ -83,11 +83,14 @@ private:
 	RGTextureHandle m_GraphFinalColor;
 	RGTextureHandle m_GraphVelocity;
 	RGTextureHandle m_ShadowMap;
+	RGTextureHandle m_LocalShadowMap;
 
 	RHITexture2D* m_FinalColorTexture = nullptr;
 	ImTextureID m_FinalColorImGuiID = ImTextureID_Invalid;
 	RHITexture2D* m_ShadowMapTexture = nullptr;
 	ImTextureID m_ShadowMapImGuiID = ImTextureID_Invalid;
+	RHITexture2D* m_LocalShadowMapTexture = nullptr;
+	ImTextureID m_LocalShadowMapImGuiID = ImTextureID_Invalid;
 	
 
 	Ref<RHIGpuTimer> m_GraphTimer;

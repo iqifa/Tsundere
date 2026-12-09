@@ -20,6 +20,7 @@ public:
 		Ref<RHITextureCube> iblPrefilter;
 		Ref<RHITextureCube> iblIrradiance;
 		RHITexture2D* iblBrdfLUT = nullptr;
+		RHITexture2D* localShadow = nullptr;
 	};
 
 	explicit ForwardMeshRenderer(bool gbuffer = false) : m_GBuffer(gbuffer)
@@ -38,6 +39,7 @@ public:
 		{
 			m_FrameUBO = RHIBuffer::Create(BufferDesc{ sizeof(GeometryFrameUBO), BufferUsage::Uniform, true, nullptr });
 			m_CascadeUBO = RHIBuffer::Create({ sizeof(DirectionalCSM::Uniforms), BufferUsage::Uniform, true, nullptr });
+			m_LocalShadowUBO = RHIBuffer::Create({ sizeof(LocalShadowUniforms), BufferUsage::Uniform, true, nullptr });
 		}
 
 		// 创建默认纹理
@@ -85,7 +87,8 @@ public:
 		m_PipelineDesc = std::move(desc);
 	}
 
-	void UploadFrame(Scene& scene, const RGFrameData& frameData, RHITexture2D* shadowTex, bool stableProjection = false)
+	void UploadFrame(Scene& scene, const RGFrameData& frameData, RHITexture2D* shadowTex,
+		bool stableProjection = false, RHITexture2D* localShadowTex = nullptr)
 	{
 		const auto& frameCamera = frameData.Camera;
 		CameraUBO camera;
@@ -98,7 +101,10 @@ public:
 		const auto shadowedDirectional = shadowTex ? frameData.ShadowedDirectional : entt::null;
 		const auto& cascades = frameData.DirectionalCascades;
 		m_CascadeUBO->Upload(&cascades, sizeof(cascades));
-		auto localLights = GatherLocalLights(scene, true, shadowedDirectional);
+		std::vector<entt::entity> lightEntities;
+		auto localLights = GatherLocalLights(scene, true, shadowedDirectional, &lightEntities);
+		const auto localShadows = frameData.BuildLocalShadowUniforms(lightEntities, localShadowTex != nullptr);
+		m_LocalShadowUBO->Upload(&localShadows, sizeof(localShadows));
 		// A zero-intensity sentinel keeps the descriptor valid for empty scenes.
 		if (localLights.empty()) localLights.push_back({});
 		const uint32_t lightBytes = static_cast<uint32_t>(localLights.size() * sizeof(LocalLightData));
@@ -133,16 +139,16 @@ public:
 		fubo.iblDiffuseWeight = frameData.IBLDiffuseWeight;
 		fubo.viewPos = glm::vec4(viewPos, 0.0f);
 		fubo.u_LightViewProj = glm::mat4(1.f);
-		if (shadowedDirectional != entt::null && !frameData.ShadowSlots.empty())
+		if (shadowedDirectional != entt::null && cascades.farDepth.w > 0.0f)
 		{
 			// Legacy single-map material shaders still address the first cascade in atlas coordinates.
-			const auto& first = frameData.ShadowSlots.front();
+			const glm::vec4& uv = cascades.atlasUV[0];
 			glm::mat4 toAtlas(1.f);
-			toAtlas[0][0] = first.AtlasUV.x;
-			toAtlas[1][1] = first.AtlasUV.y;
-			toAtlas[3][0] = 2.f * first.AtlasUV.z + first.AtlasUV.x - 1.f;
-			toAtlas[3][1] = 2.f * first.AtlasUV.w + first.AtlasUV.y - 1.f;
-			fubo.u_LightViewProj = toAtlas * first.ViewProj;
+			toAtlas[0][0] = uv.x;
+			toAtlas[1][1] = uv.y;
+			toAtlas[3][0] = 2.f * uv.z + uv.x - 1.f;
+			toAtlas[3][1] = 2.f * uv.w + uv.y - 1.f;
+			fubo.u_LightViewProj = toAtlas * cascades.viewProj[0];
 			fubo.u_ShadowMapEnabled = 1;
 		}
 		fubo.u_ShadowMapSize = shadowTex ? glm::vec2(shadowTex->GetWidth(), shadowTex->GetHeight()) : glm::vec2(1.f);
@@ -307,6 +313,9 @@ private:
 			if (!m_GBuffer && block.Set == 0 && block.Binding == 0 &&
 				block.Name == "PerPass_DirectionalCSM" && block.Size == sizeof(DirectionalCSM::Uniforms))
 				continue;
+			if (!m_GBuffer && block.Set == 0 && block.Binding == 7 &&
+				block.Name == "PerPass_LocalShadows" && block.Size == sizeof(LocalShadowUniforms))
+				continue;
 			if (block.Set == 0 && (block.Binding == 1 || block.Binding == 2))
 				continue;
 			if (block.Set != 0 || block.Binding < 3 || block.Size == 0)
@@ -394,6 +403,7 @@ private:
         if (reflection.FindUniformBlock(1)) state.descriptors->BindUniformBuffer(1, m_FrameUBO);
         if (reflection.FindUniformBlock(2)) state.descriptors->BindUniformBuffer(2, m_CameraUBO);
         if (reflection.FindStorageBlock(4)) state.descriptors->BindStorageBuffer(4, m_LocalLights);
+        if (m_LocalShadowUBO && reflection.FindUniformBlock(7)) state.descriptors->BindUniformBuffer(7, m_LocalShadowUBO);
     }
 
 	void BindMaterialDescriptors(ShaderState& state, const Ref<Engine::Material>& mat,
@@ -422,7 +432,9 @@ private:
 			}
 			RHITexture2D* texture = image.Name == "u_ShadowMap" && textures.shadow
 				? textures.shadow : nullptr;
-			if (image.Name == "u_OpaqueColor")
+			if (image.Name == "u_LocalShadowMap")
+				texture = textures.localShadow;
+			else if (image.Name == "u_OpaqueColor")
 				texture = textures.opaqueColor;
 			else if (image.Name == "u_OpaqueDepth")
 				texture = textures.opaqueDepth;
@@ -462,6 +474,7 @@ private:
 	Ref<RHIBuffer> m_CameraUBO;
 	Ref<RHIBuffer> m_FrameUBO;
 	Ref<RHIBuffer> m_CascadeUBO;
+	Ref<RHIBuffer> m_LocalShadowUBO;
 	Ref<RHIBuffer> m_NormalMapUBO;
 	Ref<RHIBuffer> m_LocalLights;
 	Ref<RHITexture2D> m_DefaultTex;
