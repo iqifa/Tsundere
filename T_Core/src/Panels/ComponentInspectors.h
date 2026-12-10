@@ -27,8 +27,9 @@ inline void RenderTagInspector(Entity& entity)
 		if (ImGui::Checkbox("Active##Tag", &tag.Active))
 			SceneChanges::NotifyActivation();
 		ImGui::SameLine();
-		ImGui::Checkbox("Static##Tag", &tag.Static);
-		ImGui::SetItemTooltip("Marks this entity as static: it is not expected to move or change at runtime.");
+		if (ImGui::Checkbox("Static##Tag", &tag.Static))
+			SceneChanges::Notify(SceneChanges::Category::InstanceSet);
+		ImGui::SetItemTooltip("Include this mesh in the static lightmap bake.");
 		char buffer[256];
 		memset(buffer, 0, sizeof(buffer));
 		strcpy_s(buffer, sizeof(buffer), tag.tag.c_str());

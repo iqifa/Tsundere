@@ -1,4 +1,5 @@
 #pragma once
+#include "Pipeline/Passes/LightmapApply.h"
 #include <Pipeline/Passes/PassCommon.h>
 #include "Pipeline/RenderPassRegistry.h"
 #include "Pipeline/Passes/ForwardMeshRenderer.h"
@@ -1144,11 +1145,14 @@ public:
 				if (!reflection.Transparent && reflection.RenderPass == MaterialRenderPass::Forward)
 					m_Renderer.Draw(cmd, *mesh, material, model, previous, textures);
 			});
+		m_Lightmap.Draw(*m_Scene, cmd, m_FrameData->Camera.JitteredViewProj,
+			m_Renderer.DefaultTexture(), 1, false);
 	}
 
 private:
 	Ref<Scene> m_Scene;
 	Ref<RGFrameData> m_FrameData;
+	LightmapApply m_Lightmap;
 	ForwardMeshRenderer m_Renderer;
 	std::array<RGTextureHandle, 3> m_Inputs{}, m_Outputs{};
 	RGTextureHandle m_Shadow;

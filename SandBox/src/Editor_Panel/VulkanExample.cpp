@@ -517,6 +517,7 @@ void VulkanExampleLayer::OnImGuiRender()
 	}
 
 	DrawSkyboxSettings();
+	DrawLightmapPanel();
 
 	if (EditorWindows::ShadowMap())
 	{

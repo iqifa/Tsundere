@@ -1,5 +1,6 @@
 #pragma once
 #include "Pipeline/Passes/ForwardMeshRenderer.h"
+#include "Pipeline/Passes/LightmapApply.h"
 #include "Pipeline/RenderGraphPass.h"
 #include "Pipeline/RenderPassRegistry.h"
 
@@ -184,6 +185,8 @@ public:
 			});
 		if (!hadReadyMesh && m_CubePipeline && m_Scene->m_Registry.view<Component::MeshRender>().empty())
 			DrawFallbackCube(cmd, shadow, ao);
+		m_Lightmap.Draw(*m_Scene, cmd, m_FrameData->Camera.JitteredViewProj,
+			m_MeshRenderer.DefaultTexture(), m_SampleCount, true);
 	}
 
 	void SetViewportSize(uint32_t width, uint32_t height) override
@@ -203,6 +206,7 @@ public:
 	uint32_t GetSampleCount() const { return m_SampleCount; }
 
 private:
+	LightmapApply m_Lightmap;
 	void BindGeometryDescriptors(RHITexture2D* shadowTex, RHITexture2D* aoTex)
 	{
 		m_GeometryDescriptorSet->Reset();

@@ -4,6 +4,7 @@
 #include"Entity.h"
 #include"Debug/Debug.h"
 #include"Scene/SceneChanges.h"
+#include "Scene/LightmapData.h"
 class Entity;
 class Scene {
 private:
@@ -12,6 +13,7 @@ private:
 public:
 	entt::registry m_Registry;
 	uint64_t Revision = 0;
+	std::shared_ptr<Lightmap::Data> lightmap;
 
 	// MeshRender / Light 的增删和 patch 自动发出 SceneChanges 通知。
 	// SceneSerializer 用 registry.swap 换入新场景：两边都挂了信号，换完照样有效。
@@ -74,6 +76,7 @@ public:
 	void Clear()
 	{
 		m_Registry.clear();
+		lightmap.reset();
 		++Revision;
 	}
 	void Render()
