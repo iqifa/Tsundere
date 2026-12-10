@@ -8,6 +8,7 @@
 #include <Pipeline/Passes/ViewportPreviewPass.h>
 #include <Platform/RHI/RHIGpuTimer.h>
 #include <Panels/RenderGraphViewer.h>
+#include "LightingBenchmark.h"
 
 class VulkanExampleLayer :public BasePanel {
 public:
@@ -99,6 +100,8 @@ private:
 	RenderPassManager m_PassManager;  // Pass 管理器
 	RenderGraphViewer m_GraphViewer;  // Window -> Render Graph
 	bool m_GeometryMSAAEnabled = true;
+	LightingBenchmark m_Benchmark;
+	bool m_ClusteredLights = true;
 	bool m_TAAOutputAvailable = false;
 
 

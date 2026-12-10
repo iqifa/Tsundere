@@ -6,6 +6,7 @@
 #include<Pipeline/Passes/SSAOPass.h>
 #include<Pipeline/Passes/GTAOPass.h>
 #include<Pipeline/Passes/DeferredLight.h>
+#include <Pipeline/Passes/ClusteredLocalLightPass.h>
 #include <string_view>
 #include <Pipeline/Passes/TAAPass.h>
 #include <Pipeline/Passes/SkyboxPass.h>
@@ -597,6 +598,15 @@ void VulkanExampleLayer::OnImGuiRender()
 			else if (m_RayShadows && m_GraphFrameData->HardwareScene && m_GraphFrameData->HardwareScene->HasFailed())
 				ImGui::TextWrapped("%s", m_GraphFrameData->HardwareScene->GetStatus().c_str());
 			m_PassManager.DrawControls(m_GraphFrameData->ShadowTLAS != nullptr);
+#if TS_DEFERRED_LIGHT_MODE == TS_DEFERRED_LIGHT_MODE_UE_TIERED
+			if (ImGui::Button("Lighting Benchmark...")) m_Benchmark.open = true;
+			ImGui::BeginDisabled(m_Benchmark.running || !m_PassManager.IsPassEnabled("Gbuffer") ||
+				!m_PassManager.IsPassEnabled("DeferredLight"));
+			if (ImGui::Checkbox("Clustered local lights", &m_ClusteredLights))
+				m_GraphDirty = true;
+			ImGui::SetItemTooltip("Point and spot lights use GPU clusters when enabled, stencil light volumes when disabled.");
+			ImGui::EndDisabled();
+#endif
 			ImGui::Separator();
 			ImGui::BeginDisabled(!m_PassManager.IsPassEnabled("Geometry"));
 			if (ImGui::Checkbox("Geometry MSAA (4x)", &m_GeometryMSAAEnabled))
@@ -612,6 +622,18 @@ void VulkanExampleLayer::OnImGuiRender()
 			m_PassManager.ClearRebuildFlag();
 		}
 	}
+#if TS_DEFERRED_LIGHT_MODE == TS_DEFERRED_LIGHT_MODE_UE_TIERED
+	if (m_Benchmark.open || m_Benchmark.running)
+	{
+		const bool ready = currentcamera && m_ViewPortSize.x > 0 && m_ViewPortSize.y > 0 &&
+			m_GraphBuiltWidth && m_GraphBuiltHeight &&
+			m_PassManager.IsPassEnabled("Gbuffer") && m_PassManager.IsPassEnabled("DeferredLight");
+		m_Benchmark.graphMs = m_GraphTimer ? m_GraphTimer->GetMilliseconds() : -1;
+		m_Benchmark.Draw(m_ClusteredLights, m_GraphDirty, ready, {m_GraphBuiltWidth, m_GraphBuiltHeight},
+			currentcamera ? currentcamera->GetViewFront() : glm::mat4(1),
+			currentcamera ? currentcamera->GetProj() : glm::mat4(1));
+	}
+#endif
 }
 void VulkanExampleLayer::OnEvent(Eventing::Event<>& event)
 {
@@ -1048,9 +1070,14 @@ void VulkanExampleLayer::BuildRenderGraph(uint32_t width, uint32_t height)
 		if (name == "DeferredLight")
 		{
 #if TS_DEFERRED_LIGHT_MODE == TS_DEFERRED_LIGHT_MODE_UE_TIERED
-			auto localLight = CreateRef<DeferredLocalLightPass>(m_Context, m_GraphFrameData);
-			localLight->SetViewportSize(width, height);
-			m_RenderGraph.AddPass(localLight, "Base");
+			if (m_ClusteredLights)
+				m_RenderGraph.AddPass(CreateRef<ClusteredLocalLightPass>(m_Context, m_GraphFrameData, m_Benchmark.settings), "Base");
+			else
+			{
+				auto localLight = CreateRef<DeferredLocalLightPass>(m_Context, m_GraphFrameData, m_Benchmark.settings);
+				localLight->SetViewportSize(width, height);
+				m_RenderGraph.AddPass(localLight, "Base");
+			}
 #endif
 			auto forward = CreateRef<ForwardOpaquePass>(m_Context, m_GraphFrameData);
 			forward->SetViewportSize(width, height);

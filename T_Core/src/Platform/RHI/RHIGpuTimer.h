@@ -24,6 +24,8 @@ public:
 
 	// 最近一次完成的测量（毫秒）；还没有结果时返回 -1。
 	virtual double GetMilliseconds() const = 0;
+	// A cached measurement must not be counted twice in a benchmark.
+	virtual bool HasNewResult() const { return false; }
 
 	// 不支持时间戳的设备返回 nullptr。
 	static Ref<RHIGpuTimer> Create();

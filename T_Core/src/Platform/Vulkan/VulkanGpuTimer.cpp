@@ -44,6 +44,7 @@ namespace
 
 		void Begin(RHICommandBuffer&) override
 		{
+			m_Fresh = false;
 			m_Recording = false;
 			auto* context = Context();
 			auto& rhi = RHIContext::Get();
@@ -80,6 +81,7 @@ namespace
 			m_Recording = false;
 		}
 
+		bool HasNewResult() const override { return m_Fresh; }
 		double GetMilliseconds() const override { return m_Last; }
 
 	private:
@@ -103,7 +105,10 @@ namespace
 				if (result == VK_NOT_READY)
 					continue;
 				if (result == VK_SUCCESS && ts[1] >= ts[0])
+				{
+					m_Fresh = true;
 					m_Last = static_cast<double>(ts[1] - ts[0]) * m_PeriodMs;
+				}
 				slot.pending = false;
 			}
 		}
@@ -114,6 +119,7 @@ namespace
 		std::array<Slot, kSlots> m_Slots{};
 		size_t m_Next = 0;
 		bool m_Recording = false;
+		bool m_Fresh = false;
 		double m_Last = -1.0;
 	};
 }

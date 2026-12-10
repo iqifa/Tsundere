@@ -141,6 +141,7 @@ enum class BarrierFlags : uint32_t
     TextureFetch    = 1 << 1,   // texture() / sampler reads
     StorageBuffer   = 1 << 2,   // SSBO reads/writes
     Framebuffer     = 1 << 3,   // render target writes read back as texture
+    HostRead        = 1 << 5,   // map after frame completion
     IndirectCommand = 1 << 4    // indirect dispatch/draw argument buffers
 };
 

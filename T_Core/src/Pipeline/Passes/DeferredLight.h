@@ -2,7 +2,7 @@
 #include <Pipeline/Passes/PassCommon.h>
 #include "Pipeline/RenderPassRegistry.h"
 #include "Pipeline/Passes/ForwardMeshRenderer.h"
-#include "Scene/LocalLights.h"
+#include "LocalLightSettings.h"
 #include <glm/gtc/constants.hpp>
 #include <array>
 #include <cmath>
@@ -614,8 +614,8 @@ REGISTER_RENDER_PASS(DeferredLightPass, "DeferredLight", "Base", 13, false)
 class DeferredLocalLightPass : public RenderGraphPass
 {
 public:
-	DeferredLocalLightPass(Ref<Scene> scene, Ref<RGFrameData> frameData)
-		: m_Scene(std::move(scene)), m_FrameData(std::move(frameData))
+	DeferredLocalLightPass(Ref<Scene> scene, Ref<RGFrameData> frameData, Ref<LocalLightSettings> settings = CreateRef<LocalLightSettings>())
+		: m_Settings(std::move(settings)), m_Scene(std::move(scene)), m_FrameData(std::move(frameData))
 	{
 		m_LightingUBO = RHIBuffer::Create(BufferDesc{
 			sizeof(DeferredLightDrawUBO), BufferUsage::Uniform, true, nullptr });
@@ -761,7 +761,9 @@ public:
 	void Execute(RenderGraphContext& context) override
 	{
 		std::vector<entt::entity> gatheredEntities;
-		const auto gathered = GatherLocalLights(*m_Scene, false, entt::null, &gatheredEntities);
+		const auto gathered = m_Settings
+			? m_Settings->Collect(*m_Scene, &gatheredEntities)
+			: GatherLocalLights(*m_Scene, false, entt::null, &gatheredEntities);
 		std::vector<DeferredGPULight> localLights;
 		std::vector<entt::entity> localLightEntities;
 		for (size_t idx = 0; idx < gathered.size(); ++idx)
@@ -923,6 +925,7 @@ public:
 	}
 
 private:
+	Ref<LocalLightSettings> m_Settings;
 	struct LightVolumePushConstants
 	{
 		glm::mat4 ModelViewProj;

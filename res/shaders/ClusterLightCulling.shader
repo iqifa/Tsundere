@@ -1,111 +1,63 @@
 #shader compute
 #version 430 core
+#include "include/ClusteredLighting.glsl"
+#include "include/Lighting.glsl"
 
-layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 1) in;
+layout(std430, binding = 1) readonly buffer LocalLights { Light lights[]; };
+layout(std430, binding = 2) writeonly buffer ClusterLists { uint entries[]; };
 
-struct Light
+// A clip-space tile boundary transformed to view space is a plane. Normalize
+// all four coefficients so testing a sphere against it uses the radius in metres.
+vec4 NormalizePlane(vec4 plane)
 {
-    vec4 positionRadius;
-    vec4 directionType;
-    vec4 colorIntensity;
-    vec4 params;
-};
-
-layout(std430, binding = 10) readonly buffer LightBuffer
-{
-    Light lights[];
-};
-
-layout(std430, binding = 11) writeonly buffer ClusterMetaBuffer
-{
-    uvec4 clusters[];
-};
-
-layout(std430, binding = 12) writeonly buffer ClusterLightIndexBuffer
-{
-    uint clusterLightIndices[];
-};
-
-layout(std140, binding = 0) uniform PerPass_ClusterCull
-{
-    mat4  u_View;             // offset   0
-    mat4  u_InvProj;          // offset  64
-    vec2  u_ViewportSize;     // offset 128
-    int   u_TileSize;         // offset 136
-    int   u_ClusterCountX;    // offset 140
-    int   u_ClusterCountY;    // offset 144
-    int   u_ClusterCountZ;    // offset 148
-    int   u_MaxLightsPerCluster; // offset 152
-    int   u_LocalLightCount;  // offset 156
-    float u_Near;             // offset 160
-    float u_Far;              // offset 164
-};
-
-vec3 screenToView(vec2 screen, float viewDepth)
-{
-    vec2 uv = screen / max(u_ViewportSize, vec2(1.0));
-    vec4 clip = vec4(uv * 2.0 - 1.0, -1.0, 1.0);
-    vec4 view = u_InvProj * clip;
-    vec3 ray = view.xyz / max(abs(view.w), 0.0001);
-    ray /= max(-ray.z, 0.0001);
-    return ray * viewDepth;
-}
-
-bool sphereIntersectsAABB(vec3 center, float radius, vec3 bmin, vec3 bmax)
-{
-    vec3 closest = clamp(center, bmin, bmax);
-    vec3 delta = center - closest;
-    return dot(delta, delta) <= radius * radius;
+    return plane / length(plane.xyz);
 }
 
 void main()
 {
-    uvec3 cid = gl_GlobalInvocationID.xyz;
-    if (cid.x >= uint(u_ClusterCountX) || cid.y >= uint(u_ClusterCountY) || cid.z >= uint(u_ClusterCountZ))
+    uvec3 cell = gl_GlobalInvocationID;
+    if (any(greaterThanEqual(cell, u_Grid.xyz)))
         return;
 
-    uint clusterID = cid.z * uint(u_ClusterCountX * u_ClusterCountY) + cid.y * uint(u_ClusterCountX) + cid.x;
-    uint baseOffset = clusterID * uint(u_MaxLightsPerCluster);
-
-    vec2 minScreen = vec2(cid.xy) * float(u_TileSize);
-    vec2 maxScreen = min(minScreen + vec2(float(u_TileSize)), u_ViewportSize);
-
-    float z0 = mix(u_Near, u_Far, float(cid.z) / float(max(u_ClusterCountZ, 1)));
-    float z1 = mix(u_Near, u_Far, float(cid.z + 1u) / float(max(u_ClusterCountZ, 1)));
-
-    vec3 corners[8];
-    corners[0] = screenToView(vec2(minScreen.x, minScreen.y), z0);
-    corners[1] = screenToView(vec2(maxScreen.x, minScreen.y), z0);
-    corners[2] = screenToView(vec2(minScreen.x, maxScreen.y), z0);
-    corners[3] = screenToView(vec2(maxScreen.x, maxScreen.y), z0);
-    corners[4] = screenToView(vec2(minScreen.x, minScreen.y), z1);
-    corners[5] = screenToView(vec2(maxScreen.x, minScreen.y), z1);
-    corners[6] = screenToView(vec2(minScreen.x, maxScreen.y), z1);
-    corners[7] = screenToView(vec2(maxScreen.x, maxScreen.y), z1);
-
-    vec3 bmin = corners[0];
-    vec3 bmax = corners[0];
-    for (int i = 1; i < 8; i++)
-    {
-        bmin = min(bmin, corners[i]);
-        bmax = max(bmax, corners[i]);
-    }
-
+    vec2 extent = vec2(u_Scene.xy);
+    vec2 tileMin = vec2(cell.xy * u_Grid.w);
+    vec2 ndcMin = tileMin * (2.0 / extent) - 1.0;
+    vec2 ndcMax = min(tileMin + float(u_Grid.w), extent) * (2.0 / extent) - 1.0;
+    mat4 rows = transpose(u_Projection);
+    vec4 left = NormalizePlane(rows[0] - ndcMin.x * rows[3]);
+    vec4 right = NormalizePlane(ndcMax.x * rows[3] - rows[0]);
+    vec4 bottom = NormalizePlane(rows[1] - ndcMin.y * rows[3]);
+    vec4 top = NormalizePlane(ndcMax.y * rows[3] - rows[1]);
+    float zMin = SliceBoundary(cell.z);
+    float zMax = SliceBoundary(cell.z + 1u);
+    uint offset = ClusterOffset(cell);
     uint count = 0u;
-    for (int i = 0; i < u_LocalLightCount; i++)
+    for (uint i = 0u; i < u_Scene.z; ++i)
     {
-        vec4 lightView = u_View * vec4(lights[i].positionRadius.xyz, 1.0);
-        float radius = lights[i].positionRadius.w;
+        vec4 center = u_View * vec4(lights[i].positionType.xyz, 1.0);
+        // The spot cone is contained by its range sphere; the BRDF resolves the cone.
+        // Widen by a few ulps at large depths so a tangent sphere survives rounding.
+        float radius = lights[i].params.x + max(1.0, abs(center.z)) * 1e-5;
+        if (-center.z + radius < zMin || -center.z - radius > zMax ||
+            dot(left, center) < -radius || dot(right, center) < -radius ||
+            dot(bottom, center) < -radius || dot(top, center) < -radius)
+            continue;
 
-        if (sphereIntersectsAABB(lightView.xyz, radius, bmin, bmax))
+        ++count;
+        if (count > u_Scene.w)
         {
-            if (count < uint(u_MaxLightsPerCluster))
-            {
-                clusterLightIndices[baseOffset + count] = uint(i);
-                count++;
-            }
+            if (CollectCounters()) continue; // count exact overlap only during inspection
+            break;
         }
+        entries[offset + count] = i;
     }
-
-    clusters[clusterID] = uvec4(baseOffset, count, 0u, 0u);
+    if (CollectCounters())
+    {
+        if (count == 0u) atomicAdd(emptyCount, 1u);
+        if (count > u_Scene.w) atomicAdd(overflowCount, 1u);
+        atomicAdd(totalCandidates, count);
+        atomicMax(peakCandidates, count);
+    }
+    entries[offset] = min(count, u_Scene.w + 1u);
 }

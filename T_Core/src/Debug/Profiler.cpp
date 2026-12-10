@@ -283,7 +283,7 @@ namespace Engine {
 		double cpuMs,
 		uint32_t drawCalls,
 		uint32_t dispatchCalls,
-		uint64_t triangles)
+		uint64_t triangles, bool freshGpu)
 	{
 		auto& s = State();
 		if (!s.enabled || s.paused || !s.inFrame)
@@ -293,6 +293,7 @@ namespace Engine {
 		sample.name = name;
 		sample.group = group;
 		sample.gpuMs = gpuMs;
+		sample.freshGpu = freshGpu;
 		sample.cpuMs = cpuMs;
 		sample.drawCalls = drawCalls;
 		sample.dispatchCalls = dispatchCalls;

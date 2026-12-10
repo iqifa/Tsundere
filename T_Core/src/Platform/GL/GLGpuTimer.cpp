@@ -25,6 +25,7 @@ namespace
 
 		void Begin(RHICommandBuffer&) override
 		{
+			m_Fresh = false;
 			Harvest();
 			Slot& slot = m_Slots[m_Next];
 			m_Active = !slot.pending;   // 该槽结果还没回来：本帧跳过测量
@@ -43,6 +44,7 @@ namespace
 			m_Active = false;
 		}
 
+		bool HasNewResult() const override { return m_Fresh; }
 		double GetMilliseconds() const override { return m_Last; }
 
 	private:
@@ -63,7 +65,10 @@ namespace
 				glGetQueryObjectui64v(m_Queries[i * 2], GL_QUERY_RESULT, &begin);
 				glGetQueryObjectui64v(m_Queries[i * 2 + 1], GL_QUERY_RESULT, &end);
 				if (end >= begin)
+				{
+					m_Fresh = true;
 					m_Last = static_cast<double>(end - begin) * 1e-6;
+				}
 				m_Slots[i].pending = false;
 			}
 		}
@@ -72,6 +77,7 @@ namespace
 		std::array<Slot, kSlots> m_Slots{};
 		size_t m_Next = 0;
 		bool m_Active = false;
+		bool m_Fresh = false;
 		double m_Last = -1.0;
 	};
 }
