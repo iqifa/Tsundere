@@ -62,6 +62,7 @@ public:
     // --- Factories (defined inline in GL backend header) ---
     static Ref<RHIShader> Create(const std::string& filepath);
     static Ref<RHIShader> Create(const std::string& filepath, const std::string& name);
+    static Ref<RHIShader> CreateRayShadowVariant(const std::string& filepath);
     static Ref<RHIShader> CreateCompute(const std::string& filepath);
 };
 class T_API ShaderLibiray {

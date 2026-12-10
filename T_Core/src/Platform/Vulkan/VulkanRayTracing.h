@@ -32,7 +32,7 @@ public:
 	~VulkanRayTracingScene() override;
 
 	bool Update(const BVHSceneData& flatGeometry, const std::vector<uint64_t>& blasKeys,
-		const std::vector<BVHBLASHint>& hints) override;
+		const std::vector<BVHBLASHint>& hints, const std::vector<uint8_t>& materialMasks = {}) override;
 	void Clear() override;
 	bool IsValid() const override { return m_TLAS != VK_NULL_HANDLE; }
 	const RHIRayTracingBuildStats& GetStats() const override { return m_Stats; }

@@ -40,7 +40,10 @@ void main()
 }
 
 #shader fragment
-#version 430 core
+#version 460 core
+#ifdef TS_RAY_SHADOWS
+#extension GL_EXT_ray_query : require
+#endif
 
 #include "include/MaterialSampling.glsl"
 #include "include/PBR.glsl"
@@ -153,7 +156,7 @@ void main()
     vec3 result = indirect + max(u_EmissiveColor*u_EmissiveStrength,vec3(0));
     for (int i=0;i<sceneLights.length();++i)
     {
-        float vis = DirectLightVisibility(sceneLights[i], surf) * LocalLightVisibility(i, sceneLights[i], surf);
+        float vis = RasterShadowVisibility(i, sceneLights[i], surf, ivec2(gl_FragCoord.xy));
         result += vis * PBREvaluateLight(sceneLights[i],surf,u_Roughness);
     }
     // Opaque output alpha is geometric coverage for post-TAA sky composition.

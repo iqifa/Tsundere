@@ -890,7 +890,7 @@ void VulkanContext::createDescriptorPool()
         { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, 1000 },
         { VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT, 1000 },
         // Only valid when VK_KHR_acceleration_structure is enabled (count trimmed below).
-        { VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 64 }
+        { VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1000 }
     };
 
     VkDescriptorPoolCreateInfo poolInfo{};

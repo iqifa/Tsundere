@@ -253,6 +253,7 @@ public:
 		m_DeferredDescriptorSet->BindUniformBuffer(6, m_CascadeUBO);
 		m_DeferredDescriptorSet->BindTexture(20, atlas ? atlas : m_DefaultTex.get(), 20);
 		m_DeferredDescriptorSet->BindUniformBuffer(7, m_LocalShadowUBO);
+		m_FrameData->BindShadowTLAS(*m_DeferredDescriptorSet);
 		m_DeferredDescriptorSet->BindTexture(21, localAtlas ? localAtlas : m_DefaultTex.get(), 21);
 		m_DeferredDescriptorSet->Apply(0);
 
@@ -324,6 +325,7 @@ public:
 		m_TileLightDescSet->BindUniformBuffer(6, m_CascadeUBO);
 		m_TileLightDescSet->BindTexture(20, atlas ? atlas : m_DefaultTex.get(), 20);
 		m_TileLightDescSet->BindUniformBuffer(7, m_LocalShadowUBO);
+		m_FrameData->BindShadowTLAS(*m_TileLightDescSet);
 		m_TileLightDescSet->BindTexture(21, localAtlas ? localAtlas : m_DefaultTex.get(), 21);
 		m_TileLightDescSet->Apply(0);
 
@@ -390,9 +392,9 @@ private:
 	void InitFullscreenGraphicsResources()
 	{
 #if TS_DEFERRED_LIGHT_MODE == TS_DEFERRED_LIGHT_MODE_UBER
-		m_DeferredLightShader = RHIShader::Create("res/shaders/DeferredLight.shader");
+		m_DeferredLightShader = m_FrameData->LightingShader("res/shaders/DeferredLight.shader");
 #else
-		m_DeferredLightShader = RHIShader::Create("res/shaders/DeferredDirectionalComplex.shader");
+		m_DeferredLightShader = m_FrameData->LightingShader("res/shaders/DeferredDirectionalComplex.shader");
 #endif
 		ValidateShaderLayout(m_DeferredLightShader);
 
@@ -414,6 +416,7 @@ private:
 			m_DeferredDescriptorSet->BindUniformBuffer(6, m_CascadeUBO);
 			m_DeferredDescriptorSet->BindTexture(20, m_DefaultTex, 20);
 			m_DeferredDescriptorSet->BindUniformBuffer(7, m_LocalShadowUBO);
+			m_FrameData->BindShadowTLAS(*m_DeferredDescriptorSet);
 			m_DeferredDescriptorSet->BindTexture(21, m_DefaultTex, 21);
 			m_DeferredDescriptorSet->MarkBindingAsDynamic(0);
 		}
@@ -458,8 +461,8 @@ private:
 	{
 		m_TileClassifyShader = RHIShader::CreateCompute("res/shaders/DeferredTileClassify.shader");
 		m_TileLightUnlitShader = RHIShader::CreateCompute("res/shaders/DeferredTileLightUnlit.shader");
-		m_TileLightSimpleShader = RHIShader::CreateCompute("res/shaders/DeferredTileLightSimple.shader");
-		m_TileLightComplexShader = RHIShader::CreateCompute("res/shaders/DeferredTileLightComplex.shader");
+		m_TileLightSimpleShader = m_FrameData->LightingShader("res/shaders/DeferredTileLightSimple.shader", true);
+		m_TileLightComplexShader = m_FrameData->LightingShader("res/shaders/DeferredTileLightComplex.shader", true);
 		ValidateShaderLayout(m_TileLightSimpleShader);
 		ValidateShaderLayout(m_TileLightComplexShader);
 
@@ -503,6 +506,7 @@ private:
 			m_TileLightDescSet->BindUniformBuffer(6, m_CascadeUBO);
 			m_TileLightDescSet->BindTexture(20, m_DefaultTex, 20);
 			m_TileLightDescSet->BindUniformBuffer(7, m_LocalShadowUBO);
+			m_FrameData->BindShadowTLAS(*m_TileLightDescSet);
 			m_TileLightDescSet->BindTexture(21, m_DefaultTex, 21);
 		}
 	}
@@ -625,8 +629,8 @@ public:
 											  WrapMode::ClampToEdge, WrapMode::ClampToEdge, false, white });
 
 		m_StencilShader = RHIShader::Create("res/shaders/DeferredLightVolumeStencil.shader");
-		m_LocalSimpleShader = RHIShader::Create("res/shaders/DeferredLocalLightSimple.shader");
-		m_LocalComplexShader = RHIShader::Create("res/shaders/DeferredLocalLightComplex.shader");
+		m_LocalSimpleShader = m_FrameData->LightingShader("res/shaders/DeferredLocalLightSimple.shader");
+		m_LocalComplexShader = m_FrameData->LightingShader("res/shaders/DeferredLocalLightComplex.shader");
 
 		m_DescriptorSet = RHIDescriptorSet::Create();
 		if (m_DescriptorSet)
@@ -634,6 +638,7 @@ public:
 			m_DescriptorSet->BindUniformBuffer(0, m_LightingUBO);
 			m_DescriptorSet->BindStorageBuffer(1, m_LocalLightsData);
 			m_DescriptorSet->BindUniformBuffer(7, m_LocalShadowUBO);
+			m_FrameData->BindShadowTLAS(*m_DescriptorSet);
 			m_DescriptorSet->BindTexture(10, m_DefaultTex, 10);
 			m_DescriptorSet->BindTexture(11, m_DefaultTex, 11);
 			m_DescriptorSet->BindTexture(12, m_DefaultTex, 12);
@@ -809,6 +814,7 @@ public:
 		m_DescriptorSet->BindUniformBuffer(0, m_LightingUBO);
 		m_DescriptorSet->BindStorageBuffer(1, m_LocalLightsData);
 		m_DescriptorSet->BindUniformBuffer(7, m_LocalShadowUBO);
+		m_FrameData->BindShadowTLAS(*m_DescriptorSet);
 		m_DescriptorSet->BindTexture(10, normalTex ? normalTex : m_DefaultTex.get(), 10);
 		m_DescriptorSet->BindTexture(11, albedoTex ? albedoTex : m_DefaultTex.get(), 11);
 		m_DescriptorSet->BindTexture(12, mrTex ? mrTex : m_DefaultTex.get(), 12);

@@ -1,5 +1,8 @@
 #shader compute
-#version 430 core
+#version 460 core
+#ifdef TS_RAY_SHADOWS
+#extension GL_EXT_ray_query : require
+#endif
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
@@ -72,7 +75,7 @@ void main()
     int count = min(int(u_LightCounts + 0.5), lights.length());
     for (int i = 0; i < count; ++i)
     {
-        float vis = DirectLightVisibility(lights[i], surf) * LocalLightVisibility(i, lights[i], surf);
+        float vis = RasterShadowVisibility(i, lights[i], surf, pixel);
         result += vis * EvaluateSimpleLight(lights[i], surf, g.roughness);
     }
     imageStore(u_LightOutput, pixel, vec4(result, 1.0));

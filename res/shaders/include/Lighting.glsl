@@ -33,6 +33,9 @@ struct Surface
     vec3  diffuseColor;
     vec3  specularColor;
     float shininess;
+#ifdef TS_RAY_SHADOWS
+    uint shadowSeed;
+#endif
 };
 
 struct LightSample

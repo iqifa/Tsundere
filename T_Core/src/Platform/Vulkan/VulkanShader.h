@@ -19,7 +19,7 @@ private:
 
 public:
 	VulkanShader(const std::string& filepath, const std::string& name);
-	VulkanShader(const std::string& filepath);
+	VulkanShader(const std::string& filepath, bool rayShadows = false);
 	~VulkanShader();
 
 	// Vulkan shader modules are consumed by VulkanPipeline; there is no
@@ -50,7 +50,7 @@ public:
 	const std::string& GetPath() const override { return m_FilePath; }
 
 private:
-	void Build(const std::string& filepath);
+	void Build(const std::string& filepath, bool rayShadows = false);
 	VkShaderModule CreateShaderModule(const std::vector<uint32_t>& spirv);
 
 

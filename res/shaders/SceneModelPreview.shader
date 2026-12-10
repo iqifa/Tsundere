@@ -38,7 +38,10 @@ void main()
 }
 
 #shader fragment
-#version 430 core
+#version 460 core
+#ifdef TS_RAY_SHADOWS
+#extension GL_EXT_ray_query : require
+#endif
 
 layout(location = 0) in vec2 v_TexCoords;
 layout(location = 1) in vec3 v_Normal;
@@ -124,7 +127,7 @@ void main()
         : EvaluateAmbient(surf,lightColor.rgb*ambientStrength) * ao;
     for (int i=0;i<localLights.length();++i)
     {
-        float vis = DirectLightVisibility(localLights[i], surf) * LocalLightVisibility(i, localLights[i], surf);
+        float vis = RasterShadowVisibility(i, localLights[i], surf, ivec2(gl_FragCoord.xy));
         color += vis * PBREvaluateLight(localLights[i],surf,0.5);
     }
     FragColor = vec4(color, 1.0);

@@ -98,6 +98,12 @@ public:
 		m_CameraUBO->Upload(&camera, sizeof(camera));
 		if (m_GBuffer)
 			return;
+		if (m_ShadowTLAS != frameData.ShadowTLAS)
+		{
+			m_ShaderStates.clear();
+			m_RejectedShaders.clear();
+			m_ShadowTLAS = frameData.ShadowTLAS;
+		}
 		const auto shadowedDirectional = shadowTex ? frameData.ShadowedDirectional : entt::null;
 		const auto& cascades = frameData.DirectionalCascades;
 		m_CascadeUBO->Upload(&cascades, sizeof(cascades));
@@ -254,6 +260,7 @@ private:
 
 	struct ShaderState
 	{
+		Ref<RHIShader> sourceShader;
 		Ref<RHIShader> shader;
 		Ref<RHIPipeline> pipeline;
 		Ref<RHIDescriptorSet> descriptors;
@@ -302,7 +309,9 @@ private:
 		}
 
 		ShaderState state;
-		state.shader = shader;
+		state.sourceShader = shader;
+		state.shader = m_ShadowTLAS && reflection.FindStorageBlock(4) && reflection.FindUniformBlock(7)
+			? RHIShader::CreateRayShadowVariant(shader->GetPath()) : shader;
 		state.hasDescriptors = !reflection.UniformBlocks.empty() || !reflection.SampledImages.empty() || !reflection.StorageBlocks.empty();
 		state.descriptors = RHIDescriptorSet::Create();
 		if (!state.descriptors)
@@ -351,7 +360,7 @@ private:
 		// Vulkan freezes the descriptor layout when the pipeline is created.
 		state.descriptors->Apply(0);
 		PipelineDesc desc = m_PipelineDesc;
-		desc.shader = shader;
+		desc.shader = state.shader;
 		desc.pushConstantSize = reflection.PushConstants.empty() ? 0 : sizeof(DrawPushConstants);
 		if (m_GBuffer)
 		{
@@ -399,6 +408,8 @@ private:
     void BindDeclaredFrameDescriptors(ShaderState& state) const
     {
         const auto& reflection = state.shader->GetReflection();
+        if (m_ShadowTLAS && !reflection.AccelerationStructures.empty())
+            state.descriptors->BindAccelerationStructure(22, m_ShadowTLAS);
         if (m_CascadeUBO && reflection.FindUniformBlock(0)) state.descriptors->BindUniformBuffer(0, m_CascadeUBO);
         if (reflection.FindUniformBlock(1)) state.descriptors->BindUniformBuffer(1, m_FrameUBO);
         if (reflection.FindUniformBlock(2)) state.descriptors->BindUniformBuffer(2, m_CameraUBO);
@@ -474,6 +485,7 @@ private:
 	Ref<RHIBuffer> m_CameraUBO;
 	Ref<RHIBuffer> m_FrameUBO;
 	Ref<RHIBuffer> m_CascadeUBO;
+	Ref<RHIRayTracingScene> m_ShadowTLAS;
 	Ref<RHIBuffer> m_LocalShadowUBO;
 	Ref<RHIBuffer> m_NormalMapUBO;
 	Ref<RHIBuffer> m_LocalLights;

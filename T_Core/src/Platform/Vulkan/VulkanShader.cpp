@@ -9,7 +9,7 @@ VulkanShader::VulkanShader(const std::string& filepath, const std::string& name)
 	Build(filepath);
 }
 
-VulkanShader::VulkanShader(const std::string& filepath) :m_FilePath(filepath), m_HandleID(0)
+VulkanShader::VulkanShader(const std::string& filepath, bool rayShadows) :m_FilePath(filepath), m_HandleID(0)
 {
 	auto LastSlash = filepath.find_last_of("/");
 	LastSlash = LastSlash == std::string::npos ? 0 : LastSlash + 1;
@@ -18,12 +18,12 @@ VulkanShader::VulkanShader(const std::string& filepath) :m_FilePath(filepath), m
 	auto count = LastDot - LastSlash;
 	m_Name = filepath.substr(LastSlash, count);
 
-	Build(filepath);
+	Build(filepath, rayShadows);
 }
 
-void VulkanShader::Build(const std::string& filepath)
+void VulkanShader::Build(const std::string& filepath, bool rayShadows)
 {
-	CompiledShader compiled = CompileShaderFile(filepath, ShaderTarget::Vulkan);
+	CompiledShader compiled = CompileShaderFile(filepath, ShaderTarget::Vulkan, rayShadows);
 	if (!compiled.Success)
 	{
 		Error_Core("Vulkan Shader[{0}] build failed", m_Name);
@@ -165,6 +165,11 @@ Ref<RHIShader> RHIShader::Create(
 	const std::string& name)
 {
 	return CreateRef<VulkanShader>(filepath, name);
+}
+
+Ref<RHIShader> RHIShader::CreateRayShadowVariant(const std::string& filepath)
+{
+	return CreateRef<VulkanShader>(filepath, true);
 }
 
 Ref<RHIShader> RHIShader::CreateCompute(const std::string& filepath)

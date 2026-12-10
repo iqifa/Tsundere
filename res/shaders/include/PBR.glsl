@@ -16,6 +16,9 @@ Surface MakePBRSurface(vec3 P, vec3 N, vec3 V, vec3 baseColor, float metallic) {
     s.diffuseColor = baseColor * (1.0-metallic);
     s.specularColor = mix(vec3(0.04), baseColor, metallic);
     s.shininess = 1.0; // unused by GGX; retained for legacy Surface ABI
+#ifdef TS_RAY_SHADOWS
+    s.shadowSeed = 0u;
+#endif
     return s;
 }
 float PBRAlpha(float roughness) {
@@ -343,17 +346,18 @@ bool PBRSampleRasterLight(Light light, Surface s, float roughness, uint i, bool 
     if (LightType(light) == LIGHT_AREA) xi.y += 0.5 / float(PBR_AREA_SAMPLES);
     return PBRSampleDirectLight(light,s,roughness,xi,specularStrategy,true,lightSample,distance);
 }
+#include "RasterShadow.glsl"
 vec3 PBREvaluateLight(Light light, Surface s, float roughness) {
     bool extended = PBRLightHasSolidAngle(light);
     uint count = extended ? PBR_AREA_SAMPLES : 1u;
-    vec3 result = vec3(0);
+    RasterLighting result = BeginRasterLighting(s);
     for (uint i=0u;i<count;++i) {
         LightSample lightSample; float distance;
         if (PBRSampleRasterLight(light,s,roughness,i,false,lightSample,distance))
-            result += PBRShadeLightSample(s,lightSample,roughness);
+            AddRasterSample(result, i, PBRShadeLightSample(s,lightSample,roughness), lightSample.L, distance);
         if (extended && PBRSampleRasterLight(light,s,roughness,i,true,lightSample,distance))
-            result += PBRShadeLightSample(s,lightSample,roughness);
+            AddRasterSample(result, i, PBRShadeLightSample(s,lightSample,roughness), lightSample.L, distance);
     }
-    return result/float(count);
+    return ResolveRasterLighting(result, s, count);
 }
 #endif

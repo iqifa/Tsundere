@@ -18,6 +18,8 @@
 #include<Pipeline/RenderGraph.h>
 #include<Platform/RHI/RHICommandBuffer.h>
 class Scene;
+class PathTraceScene;
+class RHIRayTracingScene;
 
 // CPU-side values that graph passes hand to each other.
 //
@@ -48,6 +50,20 @@ static_assert(sizeof(LocalShadowUniforms) == 1808);
 struct RGFrameData
 {
 	static constexpr uint32_t MaxShadowSlots = 16;
+	// Shared across graph rebuilds and PT/raster switches. A null TLAS selects shadow maps.
+	Ref<PathTraceScene> HardwareScene;
+	Ref<RHIRayTracingScene> ShadowTLAS;
+
+	Ref<RHIShader> LightingShader(const std::string& path, bool compute = false) const
+	{
+		if (ShadowTLAS) return RHIShader::CreateRayShadowVariant(path);
+		return compute ? RHIShader::CreateCompute(path) : RHIShader::Create(path);
+	}
+
+	void BindShadowTLAS(RHIDescriptorSet& set) const
+	{
+		if (ShadowTLAS) set.BindAccelerationStructure(22, ShadowTLAS);
+	}
 
 	struct CameraFrame
 	{

@@ -13,7 +13,10 @@ void main()
 }
 
 #shader fragment
-#version 430 core
+#version 460 core
+#ifdef TS_RAY_SHADOWS
+#extension GL_EXT_ray_query : require
+#endif
 
 #define TS_GBUFFER_READ
 #include "include/DeferredShading.glsl"
@@ -83,7 +86,7 @@ void main()
     int count = min(int(u_LightCounts + 0.5), lights.length());
     for (int i = 0; i < count; ++i)
     {
-        float vis = DirectLightVisibility(lights[i], surf) * LocalLightVisibility(i, lights[i], surf);
+        float vis = RasterShadowVisibility(i, lights[i], surf, pixel);
         result += vis * EvaluateComplexLight(lights[i], g, surf);
     }
     o_Color = vec4(result, 1.0);

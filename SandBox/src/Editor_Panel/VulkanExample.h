@@ -59,6 +59,7 @@ private:
 	uint32_t m_GraphBuiltWidth = 0;
 	uint32_t m_GraphBuiltHeight = 0;
 	bool m_GraphDirty = true;
+	bool m_RayShadows = true;
 	uint64_t m_SceneRevision = 0;
 	uint64_t m_AttemptedSkyboxAsset = 0;
 	std::string m_LoadedSkyboxAsset;

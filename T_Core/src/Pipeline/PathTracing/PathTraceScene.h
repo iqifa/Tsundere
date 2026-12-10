@@ -117,7 +117,8 @@ public:
 
 	// 主线程，每帧一次。返回 true = 影响积分结果的数据变了，需要重置累积。
 	// 只看 SceneChanges 版本号：没有任何类别变化时直接返回，不扫描场景。
-	bool Update(const Scene& scene);
+	// Raster-only updates defer PT textures and material/light buffers until PT is enabled.
+	bool Update(const Scene& scene, bool shadowsOnly = false);
 
 	PathTracing::Backend GetBackend() const { return m_Backend; }
 	// 硬件加速结构构建失败（显存不足等），调用方应换成 SoftwareBVH。
@@ -159,6 +160,7 @@ public:
 	const std::string& GetLastValidationReport() const;
 
 	// 统计（UI 显示）
+	uint64_t GetLightingRevision() const { return m_LightingRevision; }
 	uint64_t GetGeometryRevision() const { return m_GeometryRevision; }
 	float GetLastGatherMilliseconds() const { return m_LastUpdate.cpuMilliseconds; }
 	const UpdateInfo& GetLastUpdate() const { return m_LastUpdate; }
@@ -179,6 +181,7 @@ private:
 	// 已处理到的 SceneChanges 版本（本消费方私有，不影响其他消费方）
 	SceneChanges::Versions m_Seen;
 	bool m_HasSeen = false;
+	uint32_t m_PendingShading = 0;
 	const Scene* m_LastScene = nullptr;
 	uint64_t m_LastSceneRevision = 0;
 
@@ -201,6 +204,8 @@ private:
 	bool m_ForceTLAS = false;   // TLAS 构建算法换了：即使场景没变也要重建
 
 	uint64_t m_GeometryRevision = 0;
+	uint64_t m_LightingRevision = 0;
+	std::vector<uint8_t> m_MaterialMasks;
 	UpdateInfo m_LastUpdate;
 	std::string m_Status;
 };

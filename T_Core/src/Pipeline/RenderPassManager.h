@@ -55,14 +55,23 @@ public:
         }
     }
 
+    // The deferred shader and descriptor layout depend on the shadow backend.
+    void InvalidatePass(const std::string& name)
+    {
+        for (auto& state : m_ActivePasses)
+            if (state.metadata->name == name)
+                state.instance.reset();
+    }
+
     // 获取当前启用的 Pass 实例列表（用于添加到 RenderGraph）
-    std::vector<Ref<RenderGraphPass>> GetEnabledPasses()
+    std::vector<Ref<RenderGraphPass>> GetEnabledPasses(bool rayShadows = false)
     {
         std::vector<Ref<RenderGraphPass>> passes;
 
         for (auto& state : m_ActivePasses)
         {
-            if (!state.enabled)
+            if (!state.enabled || (rayShadows && (state.metadata->name == "ShadowMap" ||
+                state.metadata->name == "LocalShadowMap")))
                 continue;
 
             // 延迟创建实例（只在启用时创建）
@@ -79,7 +88,7 @@ public:
     }
 
     // ImGui 控制面板
-    void DrawControls()
+    void DrawControls(bool rayShadows = false)
     {
         ImGui::Text("Total Passes: %zu", m_ActivePasses.size());
         ImGui::Separator();
@@ -119,7 +128,11 @@ public:
 
                     // 状态指示器
                     ImGui::SameLine();
-                    if (state->instance && state->enabled)
+                    if (rayShadows && (state->metadata->name == "ShadowMap" || state->metadata->name == "LocalShadowMap"))
+                    {
+                        ImGui::TextDisabled("[Bypassed]");
+                    }
+                    else if (state->instance && state->enabled)
                     {
                         ImGui::TextColored(ImVec4(0.0f, 1.0f, 0.0f, 1.0f), "[Active]");
                     }

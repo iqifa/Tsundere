@@ -93,25 +93,34 @@ vec3 PBRSubsurfaceContribution(Light light, Surface s, float roughness)
     float backScatter = pow(clamp(dot(s.V, -backDir), 0.0, 1.0), 3.0) * 0.35;
 
     vec3 sssTint = s.diffuseColor * vec3(1.0, 0.45, 0.30);
-    return direct + sssTint * ((extraWrap + backScatter) / PI) * rad;
+    vec3 transmission = sssTint * ((extraWrap + backScatter) / PI) * rad;
+#ifdef TS_RAY_SHADOWS
+    // The wrap term can be nonzero even when every front-side sample was rejected.
+    if (any(greaterThan(transmission, vec3(0))))
+    {
+        float dist = type == LIGHT_DIRECTIONAL ? 1e30 : length(light.positionType.xyz - s.P);
+        if (dist > 1e-5) transmission *= RayVisibility(s, vec4(L, dist));
+    }
+#endif
+    return direct + transmission;
 }
 
 vec3 EvaluateClearCoatLight(Light light, Surface s, float roughness)
 {
     bool extended = PBRLightHasSolidAngle(light);
     uint count = extended ? PBR_AREA_SAMPLES : 1u;
-    vec3 result = vec3(0.0);
+    RasterLighting result = BeginRasterLighting(s);
     for (uint i = 0u; i < count; ++i)
     {
         LightSample ls;
         float dist;
         if (PBRSampleRasterLight(light, s, roughness, i, false, ls, dist))
-            result += PBRClearCoatBsdfCos(s, ls.L, roughness) * ls.radiance;
+            AddRasterSample(result, i, PBRClearCoatBsdfCos(s, ls.L, roughness) * ls.radiance, ls.L, dist);
         if (extended &&
             PBRSampleRasterLight(light, s, roughness, i, true, ls, dist))
-            result += PBRClearCoatBsdfCos(s, ls.L, roughness) * ls.radiance;
+            AddRasterSample(result, i, PBRClearCoatBsdfCos(s, ls.L, roughness) * ls.radiance, ls.L, dist);
     }
-    return result / float(count);
+    return ResolveRasterLighting(result, s, count);
 }
 
 // Complex tier / Uber shader: dispatches across all supported shading models.

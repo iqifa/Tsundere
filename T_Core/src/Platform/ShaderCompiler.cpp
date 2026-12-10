@@ -320,7 +320,7 @@ namespace
 
     bool CompileToSpirv(shaderc_compiler_t compiler, ShaderStage stage, const std::string& source,
                         const std::string& filepath, ShaderTarget target, std::vector<uint32_t>& out,
-                        DeferredShadingModel shadingModel)
+                        DeferredShadingModel shadingModel, bool rayShadows)
     {
         shaderc_compile_options_t options = shaderc_compile_options_initialize();
         constexpr char modelMacro[] = "TS_SHADING_MODEL";
@@ -345,6 +345,11 @@ namespace
         {
             shaderc_compile_options_set_target_env(options, shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_2);
             shaderc_compile_options_add_macro_definition(options, "TS_VULKAN", 9, "1", 1);
+            if (rayShadows && stage != ShaderStage::Vertex)
+            {
+                constexpr char macro[] = "TS_RAY_SHADOWS";
+                shaderc_compile_options_add_macro_definition(options, macro, sizeof(macro)-1, "1", 1);
+            }
         }
         shaderc_compile_options_set_include_callbacks(options, ResolveInclude, ReleaseInclude, nullptr);
 
@@ -702,7 +707,7 @@ namespace
 } // anonymous namespace
 
 
-CompiledShader CompileShaderFile(const std::string& filepath, ShaderTarget target)
+CompiledShader CompileShaderFile(const std::string& filepath, ShaderTarget target, bool rayShadows)
 {
     CompiledShader result;
     const std::string resolved = ResolveShaderPath(filepath);
@@ -748,7 +753,7 @@ CompiledShader CompileShaderFile(const std::string& filepath, ShaderTarget targe
     for (ShaderStage stage : file.Stages)
     {
         std::vector<uint32_t> spirv;
-        if (CompileToSpirv(compiler, stage, file.Sections[stage], resolved, target, spirv, file.ShadingModel))
+        if (CompileToSpirv(compiler, stage, file.Sections[stage], resolved, target, spirv, file.ShadingModel, rayShadows))
             result.Spirv[stage] = std::move(spirv);
         else
             ok = false;

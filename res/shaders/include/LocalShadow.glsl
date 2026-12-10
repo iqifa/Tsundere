@@ -155,5 +155,21 @@ float LocalLightVisibility(int lightIndex, Light light, Surface surface)
         return SamplePointShadow(baseSlot, light.positionType.xyz, surface.P, surface.N);
     return 1.0;
 }
+
+// In ray mode, visibility is evaluated inside the BRDF integral, after
+// choosing actual emitter samples. Keep the seed fixed across frames.
+float RasterShadowVisibility(int index, Light light, inout Surface s, ivec2 pixel)
+{
+#ifdef TS_RAY_SHADOWS
+    s.shadowSeed = uint(pixel.x) * 1973u ^ uint(pixel.y) * 9277u ^ uint(index) * 26699u;
+    return 1.0;
+#else
+    float visibility = LocalLightVisibility(index, light, s);
+#ifdef TS_DIRECTIONAL_CSM_GLSL
+    visibility *= DirectLightVisibility(light, s);
+#endif
+    return visibility;
+#endif
+}
 #endif
 #endif

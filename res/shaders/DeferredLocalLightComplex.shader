@@ -21,7 +21,10 @@ void main()
 }
 
 #shader fragment
-#version 430 core
+#version 460 core
+#ifdef TS_RAY_SHADOWS
+#extension GL_EXT_ray_query : require
+#endif
 
 #define TS_GBUFFER_READ
 #include "include/DeferredShading.glsl"
@@ -65,7 +68,7 @@ void main()
     GBufferSurface g = ReadGBuffer(pixel);
     Surface surf = MakePBRSurface(worldPos, g.normal, u_ViewPos.xyz - worldPos, g.baseColor, g.metallic);
 
-    float visibility = LocalLightVisibility(v_LightIndex, lights[v_LightIndex], surf);
+    float visibility = RasterShadowVisibility(v_LightIndex, lights[v_LightIndex], surf, pixel);
     vec3 contrib = visibility * EvaluateComplexLight(lights[v_LightIndex], g, surf);
     o_Color = vec4(contrib, 0.0);
 }

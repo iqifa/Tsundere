@@ -190,6 +190,16 @@ int main() { try {
                       "res/shaders/IBLBrdfLUT.shader","res/shaders/PathTraceBVH.shader",
                       "tests/shaders/DirectLightingPT.shader"})
             Require(CompileShaderFile(path,target).Success,path);
+    for (auto path : {"res/shaders/MaterialTest.shader", "res/shaders/SceneModelPreview.shader",
+                      "res/shaders/DeferredLight.shader", "res/shaders/DeferredDirectionalComplex.shader",
+                      "res/shaders/DeferredTileLightSimple.shader", "res/shaders/DeferredTileLightComplex.shader",
+                      "res/shaders/DeferredLocalLightSimple.shader", "res/shaders/DeferredLocalLightComplex.shader"}) {
+        const auto ray = CompileShaderFile(path, ShaderTarget::Vulkan, true);
+        const auto& accel = ray.Reflection.AccelerationStructures;
+        Require(ray.Success && accel.size() == 1 && accel[0].Set == 0 && accel[0].Binding == 22, path);
+        const auto fallback = CompileShaderFile(path, ShaderTarget::Vulkan);
+        Require(fallback.Success && fallback.Reflection.AccelerationStructures.empty(), "Fallback must not require TLAS");
+    }
     Require(CompileShaderFile("res/shaders/PathTraceRayQuery.shader",ShaderTarget::Vulkan).Success,"PathTraceRayQuery.shader");
     Require(glfwInit(),"GLFW");glfwWindowHint(GLFW_VISIBLE,GLFW_FALSE);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR,4);glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR,5);

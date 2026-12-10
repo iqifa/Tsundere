@@ -135,8 +135,12 @@ public:
 		m_PTScene->SetTLASBuilder(static_cast<BVHTLASBuilder>(settings.tlasBuilder));
 		m_PTScene->SetBLASRefit(settings.blasRefit, static_cast<uint32_t>(std::max(settings.maxBLASRefits, 1)),
 			std::max(settings.blasRefitCostRatio, 1.0f));
-		if (m_PTScene->Update(*m_Scene))
+		// Raster shadows may already have consumed this frame's dirty flags.
+		if (m_PTScene != m_FrameData->HardwareScene || !m_FrameData->ShadowTLAS)
+			m_PTScene->Update(*m_Scene);
+		if (m_LastLightingRevision != m_PTScene->GetLightingRevision())
 			reset = true;
+		m_LastLightingRevision = m_PTScene->GetLightingRevision();
 		if (m_PTScene->HasFailed() && m_Backend == PathTracing::Backend::RayQuery)
 		{
 			Warn_Core("[PathTrace] {}; falling back to the software BVH", m_PTScene->GetStatus());
@@ -313,7 +317,14 @@ private:
 
 		if (!m_PTScene || backend != m_Backend)
 		{
-			m_PTScene = std::make_unique<PathTraceScene>(backend);
+			if (backend == Backend::RayQuery)
+			{
+				if (!m_FrameData->HardwareScene)
+					m_FrameData->HardwareScene = CreateRef<PathTraceScene>(backend);
+				m_PTScene = m_FrameData->HardwareScene;
+			}
+			else
+				m_PTScene = CreateRef<PathTraceScene>(backend);
 			m_PTScene->SetTLASBuilder(static_cast<BVHTLASBuilder>(GetSettings().tlasBuilder));
 			m_Backend = backend;
 			m_SampleCount = 0;
@@ -452,7 +463,8 @@ private:
 
 	Ref<Scene> m_Scene;
 	Ref<RGFrameData> m_FrameData;
-	std::unique_ptr<PathTraceScene> m_PTScene;
+	Ref<PathTraceScene> m_PTScene;
+	uint64_t m_LastLightingRevision = 0;
 	PathTracing::Backend m_Backend = PathTracing::Backend::SoftwareBVH;
 	bool m_RayQueryFailed = false;
 	std::string m_BackendNote;

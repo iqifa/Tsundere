@@ -228,7 +228,7 @@ void VulkanRayTracingScene::Clear()
 }
 
 bool VulkanRayTracingScene::Update(const BVHSceneData& g, const std::vector<uint64_t>& blasKeys,
-	const std::vector<BVHBLASHint>& hints)
+	const std::vector<BVHBLASHint>& hints, const std::vector<uint8_t>& materialMasks)
 {
 	if (g.triangles.empty() || g.instances.empty())
 	{
@@ -454,7 +454,7 @@ bool VulkanRayTracingScene::Update(const BVHSceneData& g, const std::vector<uint
 			VkAccelerationStructureInstanceKHR& dst = vkInstances[i];
 			dst.transform = ToVkTransform(src.objectToWorld);
 			dst.instanceCustomIndex = i & 0xFFFFFFu;
-			dst.mask = 0xFF;
+			dst.mask = src.materialIndex < materialMasks.size() ? materialMasks[src.materialIndex] : 0xFF;
 			dst.instanceShaderBindingTableRecordOffset = 0;
 			dst.flags = VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR |
 				VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
@@ -567,7 +567,7 @@ bool VulkanRayTracingScene::Update(const BVHSceneData& g, const std::vector<uint
 		barrier.dstAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR;
 		vkCmdPipelineBarrier(cmd,
 			VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
-			VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+			VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
 			0, 1, &barrier, 0, nullptr, 0, nullptr);
 		if (queries != VK_NULL_HANDLE)
 			vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, queries, 2);

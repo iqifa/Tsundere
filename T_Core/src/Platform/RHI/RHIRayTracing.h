@@ -50,10 +50,10 @@ public:
 	//   * hints（与 blasKeys 一一对应，可为空）：新键标了 refitFrom 且旧 BLAS 允许更新时，
 	//     对旧 BLAS 做 refit（UPDATE）并换成新键；dynamic 的网格构建时带 ALLOW_UPDATE
 	//   * TLAS 每次调用都按当前实例重建（实例 / 变换变化）
-	// 只改材质下标时不需要调用（materialIndex 在实例 SSBO 里，不在 AS 里）。
+	// materialMasks 按材质索引指定实例可见性位，未提供时默认为 0xff。
 	// 阻塞到 GPU 构建完成。返回 false 时保留上一次成功的结果。
 	virtual bool Update(const BVHSceneData& flatGeometry, const std::vector<uint64_t>& blasKeys,
-		const std::vector<BVHBLASHint>& hints) = 0;
+		const std::vector<BVHBLASHint>& hints, const std::vector<uint8_t>& materialMasks = {}) = 0;
 
 	// 丢弃全部缓存的 BLAS / TLAS。
 	virtual void Clear() = 0;

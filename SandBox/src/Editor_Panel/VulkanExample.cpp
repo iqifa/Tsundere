@@ -541,7 +541,7 @@ void VulkanExampleLayer::OnImGuiRender()
 			}
 			else
 			{
-				ImGui::TextUnformatted("CSM shadow map is not ready.");
+				ImGui::TextUnformatted(m_GraphFrameData->ShadowTLAS ? "Ray Query shadows are active." : "CSM shadow map is not ready.");
 			}
 		}
 		ImGui::End();
@@ -573,7 +573,7 @@ void VulkanExampleLayer::OnImGuiRender()
 			}
 			else
 			{
-				ImGui::TextUnformatted("Local shadow map is not ready.");
+				ImGui::TextUnformatted(m_GraphFrameData->ShadowTLAS ? "Ray Query shadows are active." : "Local shadow map is not ready.");
 			}
 		}
 		ImGui::End();
@@ -587,7 +587,16 @@ void VulkanExampleLayer::OnImGuiRender()
 	{
 		if (ImGui::Begin("Render Pass Manager"))
 		{
-			m_PassManager.DrawControls();
+			const bool supported = RHIRayTracingScene::IsSupported();
+			ImGui::BeginDisabled(!supported);
+			ImGui::Checkbox("Ray Query Shadows", &m_RayShadows);
+			ImGui::EndDisabled();
+			ImGui::Text("Raster shadows: %s", m_GraphFrameData->ShadowTLAS ? "Ray Query" : "Shadow Maps");
+			if (!supported)
+				ImGui::TextWrapped("%s", RHIRayTracingScene::GetUnsupportedReason().c_str());
+			else if (m_RayShadows && m_GraphFrameData->HardwareScene && m_GraphFrameData->HardwareScene->HasFailed())
+				ImGui::TextWrapped("%s", m_GraphFrameData->HardwareScene->GetStatus().c_str());
+			m_PassManager.DrawControls(m_GraphFrameData->ShadowTLAS != nullptr);
 			ImGui::Separator();
 			ImGui::BeginDisabled(!m_PassManager.IsPassEnabled("Geometry"));
 			if (ImGui::Checkbox("Geometry MSAA (4x)", &m_GeometryMSAAEnabled))
@@ -682,6 +691,36 @@ void VulkanExampleLayer::ExecuteRenderGraph()
 				Error_Core("[SkyBox]: failed to load {}: {}", m_AttemptedSkyboxAsset, error.what());
 			}
 		}
+	}
+
+	// Prepare the shared acceleration structure before selecting graph resources
+	// and pipeline layouts. Never submit a ray shader with a missing/stale TLAS.
+	auto& frame = *m_GraphFrameData;
+	Ref<RHIRayTracingScene> shadowTLAS;
+	if (m_RayShadows && RHIRayTracingScene::IsSupported())
+	{
+		if (!frame.HardwareScene)
+			frame.HardwareScene = CreateRef<PathTraceScene>(PathTracing::Backend::RayQuery);
+		auto& scene = *frame.HardwareScene;
+		const auto& settings = GPUPathTracePass::GetSettings();
+		scene.SetValidation(settings.validateDirtyFlags, static_cast<uint32_t>(std::max(settings.validationInterval, 1)));
+		scene.SetBLASRefit(settings.blasRefit, static_cast<uint32_t>(std::max(settings.maxBLASRefits, 1)),
+			std::max(settings.blasRefitCostRatio, 1.0f));
+		const bool hardwarePT = m_PassManager.IsPassEnabled("PathTrace") && !settings.forceSoftwareBVH;
+		scene.Update(*m_Context, !hardwarePT);
+		auto tlas = scene.GetRayTracingScene();
+		if (!scene.HasFailed() && tlas && tlas->IsValid())
+			shadowTLAS = tlas;
+	}
+	if (frame.ShadowTLAS != shadowTLAS)
+	{
+		frame.ShadowTLAS = shadowTLAS;
+		frame.HasShadowMap = frame.HasDirectionalShadowMap = frame.HasLocalShadowMap = false;
+		frame.ShadowedDirectional = entt::null;
+		frame.ShadowSlots.clear();
+		frame.LightShadowSlot.clear();
+		m_PassManager.InvalidatePass("DeferredLight");
+		m_GraphDirty = true;
 	}
 
 	if (m_GraphDirty
@@ -984,7 +1023,7 @@ void VulkanExampleLayer::BuildRenderGraph(uint32_t width, uint32_t height)
 	m_PassManager.UpdateContext(ctx);
 
 	// 从 Pass 管理器获取启用的 Pass
-	auto passes = m_PassManager.GetEnabledPasses();
+	auto passes = m_PassManager.GetEnabledPasses(m_GraphFrameData->ShadowTLAS != nullptr);
 	const bool deferred = m_PassManager.IsPassEnabled("Gbuffer") &&
 		m_PassManager.IsPassEnabled("DeferredLight");
 	bool skyInserted = false;

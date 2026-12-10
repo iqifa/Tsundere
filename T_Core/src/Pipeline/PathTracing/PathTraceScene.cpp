@@ -194,7 +194,16 @@ bool PathTraceScene::UpdateGeometry(const Scene& scene, UpdateInfo& info)
 	info.geometry = m_Geometry.UpdateIncremental(scene);
 	m_Geometry.SetMaterialMap(nullptr);
 	const BVHIncrementalResult& result = info.geometry;
-	if (!result.Changed())
+	// Bit 0 is reserved for opaque raster shadow casters. PT uses 0xff
+	// and continues to see every instance, including transparent materials.
+	std::vector<uint8_t> masks;
+	if (m_RayTracing)
+	{
+		for (const auto& mat : m_MaterialRefs)
+			masks.push_back(mat && mat->GetShader() && mat->GetShader()->GetReflection().Transparent ? 0xfe : 0xff);
+	}
+	const bool masksChanged = masks != m_MaterialMasks;
+	if (!result.Changed() && !masksChanged)
 		return false;
 
 	const BVHStats& stats = m_Geometry.GetStats();
@@ -206,17 +215,23 @@ bool PathTraceScene::UpdateGeometry(const Scene& scene, UpdateInfo& info)
 		m_Failed = true;
 	}
 
-	// 硬件加速结构：只改材质下标时不需要动（materialIndex 在实例 SSBO 里）
+	// A material assignment can change an instance's shadow mask without changing its BLAS.
+	if (result.uploadFailed && m_RayTracing)
+	{
+		m_Failed = true;
+		m_Status = "ray scene geometry upload failed";
+	}
 	if (!result.uploadFailed && m_Backend == Backend::RayQuery && m_RayTracing &&
-		(result.geometryChanged || result.instancesChanged))
+		(result.geometryChanged || result.instancesChanged || result.materialsPatched || masksChanged))
 	{
 		info.accelUpdated = true;
-		if (!m_RayTracing->Update(m_Geometry.GetData(), m_Geometry.GetBLASKeys(), m_Geometry.GetBLASHints()))
+		if (!m_RayTracing->Update(m_Geometry.GetData(), m_Geometry.GetBLASKeys(), m_Geometry.GetBLASHints(), masks))
 		{
 			m_Failed = true;
 			m_Status = "acceleration structure build failed";
 		}
 	}
+	m_MaterialMasks = std::move(masks);
 	++m_GeometryRevision;
 	return true;
 }
@@ -299,7 +314,7 @@ void PathTraceScene::RefreshStatus()
 		std::to_string(m_Materials.size()) + " materials, " + std::to_string(m_Lights.size()) + " lights";
 }
 
-bool PathTraceScene::Update(const Scene& scene)
+bool PathTraceScene::Update(const Scene& scene, bool shadowsOnly)
 {
 	using SceneChanges::Bit;
 	using SceneChanges::Category;
@@ -336,6 +351,11 @@ bool PathTraceScene::Update(const Scene& scene)
 	if (m_ForceTLAS)
 		dirty |= Bit(Category::InstanceTransform);   // 走实例 / TLAS 路径
 	m_ForceTLAS = false;
+	if (!shadowsOnly)
+	{
+		dirty |= m_PendingShading;
+		m_PendingShading = 0;
+	}
 	m_Seen = now;
 	m_HasSeen = true;
 	if (dirty == 0)
@@ -354,11 +374,20 @@ bool PathTraceScene::Update(const Scene& scene)
 	bool changed = false;
 	if ((dirty & SceneChanges::GeometryCategories) || tableChanged)
 		changed |= UpdateGeometry(scene, info);
-	if (tableChanged || (dirty & Bit(Category::MaterialParameters)) || !m_MaterialBuffer)
-		changed |= info.materialsUploaded = UpdateMaterials();
-	if ((dirty & Bit(Category::Lights)) || !m_LightBuffer)
-		changed |= info.lightsUploaded = UpdateLights(scene);
+	if (shadowsOnly)
+	{
+		m_PendingShading |= dirty & (Bit(Category::MaterialParameters) | Bit(Category::Lights));
+		if (tableChanged) m_PendingShading |= Bit(Category::MaterialParameters);
+	}
+	else
+	{
+		if (tableChanged || (dirty & Bit(Category::MaterialParameters)) || !m_MaterialBuffer)
+			changed |= info.materialsUploaded = UpdateMaterials();
+		if ((dirty & Bit(Category::Lights)) || !m_LightBuffer)
+			changed |= info.lightsUploaded = UpdateLights(scene);
+	}
 
+	if (changed) ++m_LightingRevision;
 	info.resetAccumulation = changed;
 	info.cpuMilliseconds = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count();
 	m_LastUpdate = info;
