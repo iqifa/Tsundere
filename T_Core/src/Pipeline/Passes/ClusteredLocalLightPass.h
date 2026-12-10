@@ -21,6 +21,12 @@ public:
     {
         m_Light = builder.ReadTexture("DeferredLight.Light", RGAccess::WriteUAV);
         builder.WriteTexture(m_Light);
+        if (m_Frame->DenoiseShadows())
+        {
+            m_Soft[0] = builder.ReadTexture("DeferredLight.SoftFull", RGAccess::WriteUAV);
+            m_Soft[1] = builder.ReadTexture("DeferredLight.SoftVisible", RGAccess::WriteUAV);
+            for (auto h : m_Soft) builder.WriteTexture(h);
+        }
         const auto& desc = builder.GetTextureDesc(m_Light);
         m_Width = desc.width;
         m_Height = desc.height;
@@ -103,6 +109,10 @@ public:
 
         BindSharedResources(m_CullSet);
         BindSharedResources(m_ShadeSet);
+        m_Frame->BindShadowTLAS(*m_ShadeSet);
+        if (m_Frame->DenoiseShadows())
+            for (uint32_t i = 0; i < 2; ++i)
+                m_ShadeSet->BindStorageTexture(24+i, context.GetTexture(m_Soft[i]), ImageAccess::ReadWrite, 24+i);
         m_ShadeSet->BindStorageTexture(5, context.GetTexture(m_Light), ImageAccess::ReadWrite, 5);
         m_ShadeSet->BindTexture(10, context.GetTexture(m_Normal), 10);
         m_ShadeSet->BindTexture(11, context.GetTexture(m_Color), 11);
@@ -115,7 +125,7 @@ public:
         if (!m_CullPipeline)
             m_CullPipeline = MakePipeline("res/shaders/ClusterLightCulling.shader", m_CullSet);
         if (!m_ShadePipeline)
-            m_ShadePipeline = MakePipeline("res/shaders/ClusterLocalLight.shader", m_ShadeSet);
+            m_ShadePipeline = MakePipeline("res/shaders/ClusterLocalLight.shader", m_ShadeSet, true);
         if (!m_CullPipeline || !m_ShadePipeline)
             return;
 
@@ -180,10 +190,10 @@ private:
         set->BindStorageBuffer(3, m_Counters);
     }
 
-    static Ref<RHIPipeline> MakePipeline(const char* path, const Ref<RHIDescriptorSet>& set)
+    Ref<RHIPipeline> MakePipeline(const char* path, const Ref<RHIDescriptorSet>& set, bool lighting = false)
     {
         PipelineDesc desc;
-        desc.shader = RHIShader::CreateCompute(path);
+        desc.shader = lighting ? m_Frame->LightingShader(path, true) : RHIShader::CreateCompute(path);
         if (!desc.shader)
             return nullptr;
         desc.isCompute = true;
@@ -195,6 +205,7 @@ private:
     Ref<RGFrameData> m_Frame;
     uint32_t m_Width = 0, m_Height = 0, m_ListBytes = 0;
     glm::uvec4 m_Grid{};
+    RGTextureHandle m_Soft[2];
     RGTextureHandle m_Light, m_Normal, m_Color, m_Material, m_Depth, m_Emissive, m_Velocity;
     Ref<RHIBuffer> m_Params, m_Lights, m_Lists;
     Ref<RHIDescriptorSet> m_CullSet, m_ShadeSet;

@@ -228,13 +228,17 @@ void RenderGraph::Compile()
 
             if (state.lastWriter == InvalidPassId && !resource.imported)
             {
-                // AfterRender can copy an attachment that this pass just produced.
-                const bool copiesOwnAttachment = access == RGAccess::CopySrc &&
+                // A declared post-dispatch copy may also consume a UAV written
+                // by this pass. Its intra-pass transition is recorded by CopyTexture.
+                const bool postCopy = std::any_of(pass.textureCopies.begin(), pass.textureCopies.end(),
+                    [resourceid](const RGTextureCopyInfo& copy) { return copy.afterRender && copy.source.id == resourceid; });
+                const bool copiesOwnOutput = access == RGAccess::CopySrc &&
                     std::any_of(pass.writes.begin(), pass.writes.end(),
-                        [resourceid](const RGResourceAccess& write)
+                        [resourceid, postCopy](const RGResourceAccess& write)
                         {
                             return write.resource == resourceid &&
-                                (write.access == RGAccess::RenderTarget || write.access == RGAccess::DepthWrite);
+                                (write.access == RGAccess::RenderTarget || write.access == RGAccess::DepthWrite ||
+                                 (postCopy && write.access == RGAccess::WriteUAV));
                         });
                 const bool samplesOwnCopy = access == RGAccess::ReadSRV &&
                     std::any_of(pass.writes.begin(), pass.writes.end(),
@@ -242,7 +246,7 @@ void RenderGraph::Compile()
                         {
                             return write.resource == resourceid && write.access == RGAccess::CopyDst;
                         });
-                if (!copiesOwnAttachment && !samplesOwnCopy)
+                if (!copiesOwnOutput && !samplesOwnCopy)
                     Error_Core("[RenderGraph]: invalid resource id:{0} in pass {1},None Write Before Pass Read", resourceid, pass.name);
             }
 

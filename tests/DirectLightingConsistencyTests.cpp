@@ -178,6 +178,81 @@ static void TestCascadeDepthRaster()
     glDeleteFramebuffers(1,&fbo); glDeleteTextures(1,&depth); glDeleteProgram(program);
 }
 
+// Run the same compute kernels with deterministic synthetic inputs. Odd dimensions
+// exercise partial workgroups. The right half is a separate receiver.
+static void TestShadowDenoise()
+{
+    constexpr int W = 33, H = 17;
+    using Image = std::array<glm::vec4, W*H>;
+    const GLuint temporal = Program("res/shaders/ShadowTemporal.shader");
+    const GLuint filter = Program("res/shaders/ShadowAtrous.shader");
+    GLuint tex[12];
+    for (auto& t : tex) t = Texture(GL_RGBA16F, W, H);
+    auto fill = [&](int i, const Image& pixels) {
+        glTextureSubImage2D(tex[i], 0, 0, 0, W, H, GL_RGBA, GL_FLOAT, pixels.data());
+    };
+    auto read = [&](int i) {
+        Image data;
+        glGetTextureImage(tex[i], 0, GL_RGBA, GL_FLOAT, sizeof(data), data.data());
+        return data;
+    };
+    auto run = [&](int out) {
+        glBindImageTexture(6, tex[out], 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
+        glDispatchCompute((W+7)/8, (H+7)/8, 1);
+        glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_TEXTURE_UPDATE_BARRIER_BIT);
+    };
+    Image full{}, lit{}, guide{}, history{}, scene{}, depth{}, velocity{};
+    for (int i=0; i<W*H; ++i) {
+        const int x = i%W;
+        full[i] = {1, 1, 1, x < 16 ? 0 : 1};
+        lit[i] = glm::vec4(glm::vec3(x < 16 ? float((x+i/W)%2) : 0.f), 0);
+        scene[i] = lit[i] + glm::vec4(0.125f,0.25f,0.5f,0.75f);
+        depth[i] = glm::vec4(0.5f);
+        guide[i] = {0,0,1,0.25f};
+        history[i] = {0.5f,0.5f,0.5f,7};
+    }
+    guide[0].z = 2.f;
+    velocity[1].x = 2.f;
+    fill(1,full); fill(2,lit); fill(3,depth); fill(4,velocity); fill(5,history); fill(6,guide); fill(0,scene);
+    struct Params { glm::mat4 inv, prev; glm::vec4 jitter; } params{glm::mat4(1),glm::mat4(1),{0,0,1,0}};
+    GLuint ubo; glGenBuffers(1,&ubo); glBindBuffer(GL_UNIFORM_BUFFER,ubo);
+    glBufferData(GL_UNIFORM_BUFFER,sizeof(params),&params,GL_DYNAMIC_DRAW);
+    glBindBufferBase(GL_UNIFORM_BUFFER,9,ubo);
+    glUseProgram(temporal);
+    for (int i=1; i<=6; ++i) glBindTextureUnit(i-1,tex[i]);
+    glBindImageTexture(7,tex[8],0,GL_FALSE,0,GL_WRITE_ONLY,GL_RGBA16F);
+    run(7);
+    const auto accumulated = read(7);
+    Require(accumulated[0].a == 1 && accumulated[1].a == 1 && accumulated[16].a == 1,
+        "Reject depth, offscreen and normal mismatches");
+    Require(accumulated[2].a == 8 && std::abs(accumulated[2].r - 0.4375f) < 0.001f, "Temporal visibility");
+    params.jitter.z = 0;
+    glBufferSubData(GL_UNIFORM_BUFFER,0,sizeof(params),&params);
+    run(7);
+    Require(read(7)[2].a == 1, "Invalidated shadow history");
+    glUseProgram(filter);
+    glBindTextureUnit(2,tex[8]); glBindTextureUnit(3,tex[1]);
+    glBindTextureUnit(4,tex[2]); glBindTextureUnit(5,tex[0]);
+    const auto step = glGetUniformLocation(filter,"pc.stride");
+    Require(step >= 0, "Shadow filter push constants");
+    int src = 7;
+    for (int i=0; i<3; ++i) {
+        glBindTextureUnit(1,tex[src]);
+        glUniform1i(step,1<<i);
+        src = 9+i;
+        run(src);
+    }
+    auto result = read(src);
+    for (int i=0; i<W*H; ++i) {
+        if (i%W >= 16) Require(glm::length(result[i]-scene[i]) < 0.001f, "Shadow bleeding across normals");
+        else Require(std::abs(result[i].r-0.625f)<0.12f, "Shadow noise not reduced");
+        Require(result[i].a==0.75f && std::abs(result[i].g-result[i].r-0.125f)<0.002f, "Coverage or indirect changed");
+    }
+    Require(glGetError()==GL_NO_ERROR, "Shadow denoise GL error");
+    glDeleteTextures(12,tex); glDeleteBuffers(1,&ubo);
+    glDeleteProgram(filter); glDeleteProgram(temporal);
+}
+
 int main() { try {
     TestCascadeFit();
     Engine::Log::Init();
@@ -190,13 +265,19 @@ int main() { try {
                       "res/shaders/IBLBrdfLUT.shader","res/shaders/PathTraceBVH.shader",
                       "tests/shaders/DirectLightingPT.shader"})
             Require(CompileShaderFile(path,target).Success,path);
-    for (auto path : {"res/shaders/MaterialTest.shader", "res/shaders/SceneModelPreview.shader",
+    for (auto path : {"res/shaders/ShadowTemporal.shader", "res/shaders/ShadowAtrous.shader"})
+        Require(CompileShaderFile(path, ShaderTarget::Vulkan).Success, path);
+    Require(CompileShaderFile("res/shaders/DeferredTileLightUnlit.shader",ShaderTarget::Vulkan,true,true).Success,"Unlit signal clear");
+    for (auto path : {"res/shaders/ClusterLocalLight.shader", "res/shaders/MaterialTest.shader", "res/shaders/SceneModelPreview.shader",
                       "res/shaders/DeferredLight.shader", "res/shaders/DeferredDirectionalComplex.shader",
                       "res/shaders/DeferredTileLightSimple.shader", "res/shaders/DeferredTileLightComplex.shader",
                       "res/shaders/DeferredLocalLightSimple.shader", "res/shaders/DeferredLocalLightComplex.shader"}) {
         const auto ray = CompileShaderFile(path, ShaderTarget::Vulkan, true);
         const auto& accel = ray.Reflection.AccelerationStructures;
         Require(ray.Success && accel.size() == 1 && accel[0].Set == 0 && accel[0].Binding == 22, path);
+        const auto filtered = CompileShaderFile(path, ShaderTarget::Vulkan, true, true);
+        Require(filtered.Success && filtered.Reflection.FindUniformBlock(23) &&
+                filtered.Reflection.AccelerationStructures.size() == 1, path);
         const auto fallback = CompileShaderFile(path, ShaderTarget::Vulkan);
         Require(fallback.Success && fallback.Reflection.AccelerationStructures.empty(), "Fallback must not require TLAS");
     }
@@ -205,6 +286,7 @@ int main() { try {
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR,4);glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR,5);
     auto window=glfwCreateWindow(4,4,"lighting test",nullptr,nullptr);Require(window,"GL context");
     glfwMakeContextCurrent(window);glewExperimental=GL_TRUE;Require(glewInit()==GLEW_OK,"GLEW");glGetError();
+    TestShadowDenoise();
     TestCascadeDepthRaster();
     GLuint forward=Program("res/shaders/MaterialTest.shader"), deferred=Program("res/shaders/DeferredLight.shader");
     GLuint pt=Program("tests/shaders/DirectLightingPT.shader");

@@ -53,16 +53,20 @@ struct RGFrameData
 	// Shared across graph rebuilds and PT/raster switches. A null TLAS selects shadow maps.
 	Ref<PathTraceScene> HardwareScene;
 	Ref<RHIRayTracingScene> ShadowTLAS;
+	Ref<RHIBuffer> ShadowSampling;
+	uint32_t ShadowSequence = 0;
+	bool DenoiseShadows() const { return ShadowSampling != nullptr; }
 
 	Ref<RHIShader> LightingShader(const std::string& path, bool compute = false) const
 	{
-		if (ShadowTLAS) return RHIShader::CreateRayShadowVariant(path);
+		if (ShadowTLAS) return RHIShader::CreateRayShadowVariant(path, DenoiseShadows());
 		return compute ? RHIShader::CreateCompute(path) : RHIShader::Create(path);
 	}
 
 	void BindShadowTLAS(RHIDescriptorSet& set) const
 	{
 		if (ShadowTLAS) set.BindAccelerationStructure(22, ShadowTLAS);
+		if (ShadowSampling) set.BindUniformBuffer(23, ShadowSampling);
 	}
 
 	struct CameraFrame

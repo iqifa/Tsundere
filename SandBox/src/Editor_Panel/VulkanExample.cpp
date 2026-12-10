@@ -9,6 +9,7 @@
 #include <Pipeline/Passes/ClusteredLocalLightPass.h>
 #include <string_view>
 #include <Pipeline/Passes/TAAPass.h>
+#include <Pipeline/Passes/ShadowDenoisePass.h>
 #include <Pipeline/Passes/SkyboxPass.h>
 #include <Pipeline/Passes/PathTracingPass.h>
 #include <Platform/RHI/RHIGpuTimer.h>
@@ -591,6 +592,9 @@ void VulkanExampleLayer::OnImGuiRender()
 			const bool supported = RHIRayTracingScene::IsSupported();
 			ImGui::BeginDisabled(!supported);
 			ImGui::Checkbox("Ray Query Shadows", &m_RayShadows);
+			ImGui::BeginDisabled(!m_RayShadows);
+			ImGui::Checkbox("Denoise Soft Shadows", &m_DenoiseShadows);
+			ImGui::EndDisabled();
 			ImGui::EndDisabled();
 			ImGui::Text("Raster shadows: %s", m_GraphFrameData->ShadowTLAS ? "Ray Query" : "Shadow Maps");
 			if (!supported)
@@ -734,8 +738,12 @@ void VulkanExampleLayer::ExecuteRenderGraph()
 		if (!scene.HasFailed() && tlas && tlas->IsValid())
 			shadowTLAS = tlas;
 	}
-	if (frame.ShadowTLAS != shadowTLAS)
+	const bool denoise = shadowTLAS && m_DenoiseShadows && !m_PassManager.IsPassEnabled("PathTrace");
+	if (frame.ShadowTLAS != shadowTLAS || frame.DenoiseShadows() != denoise)
 	{
+		frame.ShadowSampling = denoise
+			? RHIBuffer::Create({sizeof(glm::uvec4), BufferUsage::Uniform, true, nullptr}) : nullptr;
+		m_PassManager.InvalidatePass("Geometry");
 		frame.ShadowTLAS = shadowTLAS;
 		frame.HasShadowMap = frame.HasDirectionalShadowMap = frame.HasLocalShadowMap = false;
 		frame.ShadowedDirectional = entt::null;
@@ -743,6 +751,12 @@ void VulkanExampleLayer::ExecuteRenderGraph()
 		frame.LightShadowSlot.clear();
 		m_PassManager.InvalidatePass("DeferredLight");
 		m_GraphDirty = true;
+	}
+
+	if (frame.ShadowSampling)
+	{
+		const glm::uvec4 sequence(frame.ShadowSequence++, 0, 0, 0);
+		frame.ShadowSampling->Upload(&sequence, sizeof(sequence));
 	}
 
 	if (m_GraphDirty
@@ -1083,6 +1097,8 @@ void VulkanExampleLayer::BuildRenderGraph(uint32_t width, uint32_t height)
 			forward->SetViewportSize(width, height);
 			m_RenderGraph.AddPass(forward, "Base");
 		}
+		if ((name == "Geometry" || name == "DeferredLight") && m_GraphFrameData->DenoiseShadows())
+			m_RenderGraph.AddPass(CreateRef<ShadowDenoisePass>(m_GraphFrameData), "Base");
 	}
 
 	if (!skyInserted) m_RenderGraph.AddPass(CreateRef<SkyboxPass>(m_GraphFrameData), "Base");

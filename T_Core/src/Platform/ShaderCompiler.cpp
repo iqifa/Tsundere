@@ -320,7 +320,7 @@ namespace
 
     bool CompileToSpirv(shaderc_compiler_t compiler, ShaderStage stage, const std::string& source,
                         const std::string& filepath, ShaderTarget target, std::vector<uint32_t>& out,
-                        DeferredShadingModel shadingModel, bool rayShadows)
+                        DeferredShadingModel shadingModel, bool rayShadows, bool denoiseShadows)
     {
         shaderc_compile_options_t options = shaderc_compile_options_initialize();
         constexpr char modelMacro[] = "TS_SHADING_MODEL";
@@ -349,6 +349,11 @@ namespace
             {
                 constexpr char macro[] = "TS_RAY_SHADOWS";
                 shaderc_compile_options_add_macro_definition(options, macro, sizeof(macro)-1, "1", 1);
+                if (denoiseShadows)
+                {
+                    constexpr char denoise[] = "TS_DENOISE_SHADOWS";
+                    shaderc_compile_options_add_macro_definition(options, denoise, sizeof(denoise)-1, "1", 1);
+                }
             }
         }
         shaderc_compile_options_set_include_callbacks(options, ResolveInclude, ReleaseInclude, nullptr);
@@ -707,7 +712,7 @@ namespace
 } // anonymous namespace
 
 
-CompiledShader CompileShaderFile(const std::string& filepath, ShaderTarget target, bool rayShadows)
+CompiledShader CompileShaderFile(const std::string& filepath, ShaderTarget target, bool rayShadows, bool denoiseShadows)
 {
     CompiledShader result;
     const std::string resolved = ResolveShaderPath(filepath);
@@ -753,7 +758,7 @@ CompiledShader CompileShaderFile(const std::string& filepath, ShaderTarget targe
     for (ShaderStage stage : file.Stages)
     {
         std::vector<uint32_t> spirv;
-        if (CompileToSpirv(compiler, stage, file.Sections[stage], resolved, target, spirv, file.ShadingModel, rayShadows))
+        if (CompileToSpirv(compiler, stage, file.Sections[stage], resolved, target, spirv, file.ShadingModel, rayShadows, denoiseShadows))
             result.Spirv[stage] = std::move(spirv);
         else
             ok = false;
@@ -812,6 +817,8 @@ CompiledShader CompileShaderFile(const std::string& filepath, ShaderTarget targe
         const std::vector<std::string> expected = file.RenderPass == MaterialRenderPass::GBuffer
             ? std::vector<std::string>{ "vec4", "vec4", "vec2", "vec2", "vec4" }
             : file.Transparent ? std::vector<std::string>{ "vec4" }
+            : denoiseShadows && rayShadows && target == ShaderTarget::Vulkan
+                ? std::vector<std::string>{ "vec4", "vec2", "vec4", "vec4" }
                                : std::vector<std::string>{ "vec4", "vec2" };
         const auto& outputs = result.Reflection.FragmentOutputs;
         bool valid = outputs.size() == expected.size();

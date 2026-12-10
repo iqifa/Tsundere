@@ -24,6 +24,8 @@ layout(binding = 20) uniform sampler2D u_ShadowMap;
 #include "include/DirectionalCSM.glsl"
 layout(binding = 21) uniform sampler2D u_LocalShadowMap;
 #include "include/LocalShadow.glsl"
+#define TS_SHADOW_SLOT 1
+#include "include/ShadowSignal.glsl"
 
 layout(location = 0) in vec2 v_TexCoord;
 layout(location = 0) out vec4 o_Color;
@@ -70,6 +72,9 @@ void main()
     GBufferSurface g = ReadGBuffer(pixel);
     if (g.shadingModel == TS_UNLIT)
     {
+#ifdef TS_DENOISE_SHADOWS
+        StoreShadow(vec3(0));
+#endif
         o_Color = vec4(g.baseColor + g.emissive, 1.0);
         return;
     }
@@ -89,4 +94,7 @@ void main()
         result += vis * EvaluateComplexLight(lights[i], g, surf);
     }
     o_Color = vec4(result, 1.0);
+#ifdef TS_DENOISE_SHADOWS
+    StoreShadow(surf.N);
+#endif
 }

@@ -55,6 +55,8 @@ layout(binding = 13) uniform sampler2D u_ShadowMap;
 #include "include/DirectionalCSM.glsl"
 layout(binding = 21) uniform sampler2D u_LocalShadowMap;
 #include "include/LocalShadow.glsl"
+#define TS_SHADOW_SLOT 2
+#include "include/ShadowSignal.glsl"
 layout(std430, binding = 4) readonly buffer ForwardLocalLights
 {
     Light localLights[];
@@ -135,4 +137,7 @@ void main()
     vec2 currentNDC = v_CurrentClipPos.xy / v_CurrentClipPos.w;
     vec2 previousNDC = v_PreviousClipPos.xy / v_PreviousClipPos.w;
     MotionVector = (currentNDC - previousNDC) * 0.5;
+#ifdef TS_DENOISE_SHADOWS
+    StoreShadow(surf.N);
+#endif
 }
