@@ -252,10 +252,8 @@ public:
 		m_DeferredDescriptorSet->BindTexture(19, brdfLutTex, 19);
 		m_DeferredDescriptorSet->BindUniformBuffer(6, m_CascadeUBO);
 		m_DeferredDescriptorSet->BindTexture(20, atlas ? atlas : m_DefaultTex.get(), 20);
-#if TS_DEFERRED_LIGHT_MODE == TS_DEFERRED_LIGHT_MODE_UBER
 		m_DeferredDescriptorSet->BindUniformBuffer(7, m_LocalShadowUBO);
 		m_DeferredDescriptorSet->BindTexture(21, localAtlas ? localAtlas : m_DefaultTex.get(), 21);
-#endif
 		m_DeferredDescriptorSet->Apply(0);
 
 		cmd.BindPipeline(m_DeferredPipeline);
@@ -325,6 +323,8 @@ public:
 		m_TileLightDescSet->BindTexture(19, brdfLutTex, 19);
 		m_TileLightDescSet->BindUniformBuffer(6, m_CascadeUBO);
 		m_TileLightDescSet->BindTexture(20, atlas ? atlas : m_DefaultTex.get(), 20);
+		m_TileLightDescSet->BindUniformBuffer(7, m_LocalShadowUBO);
+		m_TileLightDescSet->BindTexture(21, localAtlas ? localAtlas : m_DefaultTex.get(), 21);
 		m_TileLightDescSet->Apply(0);
 
 		// Unlit-only tiles (offset 32 bytes)
@@ -413,10 +413,8 @@ private:
 			m_DeferredDescriptorSet->BindTexture(19, m_DefaultTex, 19);
 			m_DeferredDescriptorSet->BindUniformBuffer(6, m_CascadeUBO);
 			m_DeferredDescriptorSet->BindTexture(20, m_DefaultTex, 20);
-#if TS_DEFERRED_LIGHT_MODE == TS_DEFERRED_LIGHT_MODE_UBER
 			m_DeferredDescriptorSet->BindUniformBuffer(7, m_LocalShadowUBO);
 			m_DeferredDescriptorSet->BindTexture(21, m_DefaultTex, 21);
-#endif
 			m_DeferredDescriptorSet->MarkBindingAsDynamic(0);
 		}
 		else
@@ -504,6 +502,8 @@ private:
 			m_TileLightDescSet->BindTexture(19, m_DefaultTex, 19);
 			m_TileLightDescSet->BindUniformBuffer(6, m_CascadeUBO);
 			m_TileLightDescSet->BindTexture(20, m_DefaultTex, 20);
+			m_TileLightDescSet->BindUniformBuffer(7, m_LocalShadowUBO);
+			m_TileLightDescSet->BindTexture(21, m_DefaultTex, 21);
 		}
 	}
 

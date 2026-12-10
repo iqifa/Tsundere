@@ -151,7 +151,7 @@ float LocalLightVisibility(int lightIndex, Light light, Surface surface)
     int type = LightType(light);
     if (type == LIGHT_SPOT)
         return SampleLocalShadowSlot(baseSlot, surface.P, surface.N, light.positionType.xyz - surface.P);
-    if (type == LIGHT_POINT)
+    if (type == LIGHT_POINT || type == LIGHT_AREA)
         return SamplePointShadow(baseSlot, light.positionType.xyz, surface.P, surface.N);
     return 1.0;
 }

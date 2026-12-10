@@ -143,10 +143,10 @@ struct RGFrameData
 	bool HasShadowMap = false;
 	bool HasComplexGBufferPixels = false;
 	bool AOMultiBounceEnabled = false;
-	// Local light (Spot / Point) shadow slots rendered into LocalShadowMap.Depth.
+	// Local light (Spot / Point / Area) shadow slots rendered into LocalShadowMap.Depth.
 	std::vector<RGShadowSlot> ShadowSlots;
 	// Maps local light entt::entity -> starting index in ShadowSlots (-1 if no shadow).
-	// Spot uses 1 slot, Point uses 6 consecutive slots (+X,-X,+Y,-Y,+Z,-Z).
+	// Spot uses 1 slot, Point and Area use 6 consecutive slots (+X,-X,+Y,-Y,+Z,-Z).
 	// Directional CSM is stored separately in DirectionalCascades / ShadowMap.Depth.
 	std::unordered_map<uint32_t, int32_t> LightShadowSlot;
 

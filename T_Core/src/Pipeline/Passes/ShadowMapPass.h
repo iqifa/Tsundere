@@ -69,7 +69,7 @@ namespace ShadowPassDetail
 }
 
 // Dedicated Cascaded Shadow Map pass for the primary directional light.
-// Uses a fixed 2x2 atlas independent of local (spot/point) light shadows.
+// Uses a fixed 2x2 atlas independent of local (spot/point/area) light shadows.
 class ShadowMapPass : public RenderGraphPass {
 public:
 	static constexpr uint32_t kCascadeCount = DirectionalCSM::Count;
@@ -257,7 +257,7 @@ public:
 };
 REGISTER_RENDER_PASS(ShadowMapPass, "ShadowMap", "Base", 10, true)
 
-// Dedicated shadow atlas pass for local lights (Spot and Point), separated from
+// Dedicated shadow atlas pass for local lights (Spot, Point and Area), separated from
 // directional CSM so local lights never reduce CSM cascade resolution or share slots.
 class LocalShadowMapPass : public RenderGraphPass {
 public:
@@ -328,7 +328,8 @@ public:
 		for (auto [lightID, transform, light] : m_Scene->m_Registry.view<Component::Transform, Component::Light>().each())
 		{
 			if (!m_Scene->IsActive(lightID)) continue;
-			if (light.type != Light::LightType::Spot && light.type != Light::LightType::Point)
+			if (light.type != Light::LightType::Spot && light.type != Light::LightType::Point &&
+				light.type != Light::LightType::Area)
 				continue;
 
 			const uint32_t entityKey = static_cast<uint32_t>(lightID);
@@ -346,7 +347,7 @@ public:
 					light.Params.Spot.OuterAngle,
 					light.Params.Spot.Radius));
 			}
-			else if (light.type == Light::LightType::Point)
+			else
 			{
 				if (lightViewProjs.size() + 6 > kMaxShadowSlots)
 				{
@@ -355,10 +356,12 @@ public:
 				}
 				m_FrameData->LightShadowSlot[entityKey] = static_cast<int32_t>(lightViewProjs.size());
 				std::array<glm::mat4, 6> pointVPs{};
-				BuildPointViewProjs(
-					transform.Position,
-					light.Params.Attenuation.Radius,
-					pointVPs);
+				// Area emitters have no attenuation cutoff. Approximate visibility
+				// from the center, covering grazing receivers on all cube faces.
+				const float range = light.type == Light::LightType::Area
+					? (currentcamera ? currentcamera->getFar() + glm::distance(currentcamera->getpos(), transform.Position) : 1000.0f)
+					: light.Params.Attenuation.Radius;
+				BuildPointViewProjs(transform.Position, range, pointVPs);
 				for (const glm::mat4& vp : pointVPs)
 					lightViewProjs.push_back(vp);
 			}

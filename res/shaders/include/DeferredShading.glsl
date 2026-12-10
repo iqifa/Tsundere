@@ -105,10 +105,10 @@ vec3 EvaluateClearCoatLight(Light light, Surface s, float roughness)
     {
         LightSample ls;
         float dist;
-        if (PBRSampleDirectLight(light, s, roughness, PBRAreaSample(i), false, ls, dist))
+        if (PBRSampleRasterLight(light, s, roughness, i, false, ls, dist))
             result += PBRClearCoatBsdfCos(s, ls.L, roughness) * ls.radiance;
         if (extended &&
-            PBRSampleDirectLight(light, s, roughness, PBRAreaSample(i), true, ls, dist))
+            PBRSampleRasterLight(light, s, roughness, i, true, ls, dist))
             result += PBRClearCoatBsdfCos(s, ls.L, roughness) * ls.radiance;
     }
     return result / float(count);

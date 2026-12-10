@@ -297,6 +297,20 @@ int main() { try {
         if(light.position.w==0) Close(a,GoldenBRDF(base,metallic,rough,{0,0,1})*glm::vec3(light.color)*light.color.w,rough==0.0f?0.003f:0.0003f,"CPU GGX reference");
         ++cases;
     }
+    // Sweep an emitter edge across fixed GGX directions. A hard hit/miss
+    // transition produces a step even for sub-texel changes in light position.
+    for (auto emitter : {area, disk}) {
+        float previous = 0, previousSlope = 0;
+        for (int i = 0; i <= 256; ++i) {
+            emitter.position.x = 0.5f + i / 256.f;
+            lights = {emitter};
+            float value = raster(false, 0.f, 0.5f).x;
+            float slope = value - previous;
+            if (i >= 2) Require(std::abs(slope - previousSlope) < 0.0001f, "Area emitter edge banding");
+            previous = value;
+            previousSlope = slope;
+        }
+    }
     lights={directional};auto lo=trace(0.499f,0.5f,1),hi=trace(0.501f,0.5f,1);
     Close(lo,hi,0.01f,"Metallic threshold discontinuity");
     Close(trace(0,0.5f,1,false,true,true),glm::vec3(0),0,"PT shadow blocker ignored");
@@ -567,6 +581,22 @@ int main() { try {
             lights = {testSpot, testPoint, testSpot};
             // Light 0 (spot) & Light 1 (point) are occluded; Light 2 (unshadowed spot) still illuminates.
             Close(raster(isFwd, 0, 0.5f), spotRef, 0.002f, "Local spot/point occluder shadow");
+        }
+
+        // Rectangles and disks use the six center projections starting at slot 1.
+        for (auto emitter : {area, disk}) {
+            emitter.position = {0, 0, 2, 3};
+            lights = {emitter};
+            localShadows.lightShadowSlot[0].x = -1;
+            const auto reference = raster(false, 0, 0.5f);
+            Require(reference.x > 0.01f, "Area reference is dark");
+            localShadows.lightShadowSlot[0].x = 1;
+            renderLocalAtlas(false);
+            for (bool isFwd : {false, true})
+                Close(raster(isFwd, 0, 0.5f), reference, 0.002f, "Area self-shadow");
+            renderLocalAtlas(true);
+            for (bool isFwd : {false, true})
+                Close(raster(isFwd, 0, 0.5f), glm::vec3(0), 0.002f, "Area occluder shadow");
         }
 
         localShadows = {};

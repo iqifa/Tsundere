@@ -194,7 +194,7 @@ vec3 PBRSampleCone(vec3 axis, float oneMinusCosMax, vec2 xi) {
 // Extended lights combine emitter solid-angle / area sampling and GGX sampling
 // with the balance heuristic (one sample of each). Narrow highlights therefore
 // converge without requiring the raster quadrature to land on the specular peak.
-bool PBRSampleDirectLight(Light light, Surface s, float roughness, vec2 xi, bool specularStrategy,
+bool PBRSampleDirectLight(Light light, Surface s, float roughness, vec2 xi, bool specularStrategy, bool raster,
                          out LightSample lightSample, out float distance) {
     int type = LightType(light);
     if (type == LIGHT_DIRECTIONAL) {
@@ -285,6 +285,7 @@ bool PBRSampleDirectLight(Light light, Surface s, float roughness, vec2 xi, bool
         dot(light.directionAmbient.xyz,light.directionAmbient.xyz) <= 1e-16) return false;
     vec3 normal = normalize(light.directionAmbient.xyz);
     float area = disk ? PI*light.params.x*light.params.x*0.25 : light.params.x*light.params.y;
+    float edge;
     if (specularStrategy) {
         if (!PBRSampleGGX(s,roughness,xi,lightSample.L)) return false;
         float cosine = dot(normal,-lightSample.L);
@@ -296,15 +297,36 @@ bool PBRSampleDirectLight(Light light, Surface s, float roughness, vec2 xi, bool
         vec2 uv = vec2(dot(delta,R),dot(delta,U));
         if (disk ? dot(uv,uv) > light.params.x*light.params.x*0.25 :
             any(greaterThan(abs(uv),light.params.xy*0.5))) return false;
+        if (raster)
+            edge = disk ? 1.0 - 2.0*length(uv)/light.params.x
+                        : 1.0 - 2.0*max(abs(uv.x)/light.params.x, abs(uv.y)/light.params.y);
         lightSample.specL = lightSample.L;
         lightSample.diffuseTerm = max(dot(s.N,lightSample.L),0.0);
         lightSample.specularTerm = 1.0;
-    } else if (!PBRSampleLight(light,s,xi,lightSample,distance)) return false;
+    } else {
+        if (!PBRSampleLight(light,s,xi,lightSample,distance)) return false;
+        if (raster)
+            edge = disk ? 1.0 - sqrt(xi.x) : 1.0 - 2.0*max(abs(xi.x-0.5), abs(xi.y-0.5));
+    }
     float lightPdf = distance*distance / max(dot(normal,-lightSample.L)*area,1e-20);
     float specPdf = PBRGGXPdf(s,lightSample.L,roughness);
+    if (raster) {
+        // Fixed GGX directions crossing the emitter boundary otherwise produce
+        // coherent brightness steps. Transfer their weight to emitter samples
+        // continuously. Both strategies use the same taper at the same hit.
+        float taper = smoothstep(0.0, 0.5, edge);
+        float weight = specularStrategy ? taper : 1.0;
+        lightSample.radiance = LightRadiance(light) * (weight / max(lightPdf + taper*specPdf, 1e-20));
+        return true;
+    }
     // For either strategy: Li / pdf * pdf/(lightPdf+specPdf).
     lightSample.radiance = LightRadiance(light)/max(lightPdf+specPdf,1e-20);
     return true;
+}
+
+bool PBRSampleDirectLight(Light light, Surface s, float roughness, vec2 xi, bool specularStrategy,
+                          out LightSample lightSample, out float distance) {
+    return PBRSampleDirectLight(light,s,roughness,xi,specularStrategy,false,lightSample,distance);
 }
 
 // Deterministic Hammersley quadrature for rasterization. PT uses the same
@@ -314,15 +336,22 @@ vec2 PBRAreaSample(uint index) {
     return vec2((float(index)+0.5)/float(PBR_AREA_SAMPLES),
                 float(bitfieldReverse(index))*2.3283064365386963e-10);
 }
+bool PBRSampleRasterLight(Light light, Surface s, float roughness, uint i, bool specularStrategy,
+                          out LightSample lightSample, out float distance) {
+    vec2 xi = PBRAreaSample(i);
+    // Center the second stratum too, so no sample lies on the rectangle edge.
+    if (LightType(light) == LIGHT_AREA) xi.y += 0.5 / float(PBR_AREA_SAMPLES);
+    return PBRSampleDirectLight(light,s,roughness,xi,specularStrategy,true,lightSample,distance);
+}
 vec3 PBREvaluateLight(Light light, Surface s, float roughness) {
     bool extended = PBRLightHasSolidAngle(light);
     uint count = extended ? PBR_AREA_SAMPLES : 1u;
     vec3 result = vec3(0);
     for (uint i=0u;i<count;++i) {
         LightSample lightSample; float distance;
-        if (PBRSampleDirectLight(light,s,roughness,PBRAreaSample(i),false,lightSample,distance))
+        if (PBRSampleRasterLight(light,s,roughness,i,false,lightSample,distance))
             result += PBRShadeLightSample(s,lightSample,roughness);
-        if (extended && PBRSampleDirectLight(light,s,roughness,PBRAreaSample(i),true,lightSample,distance))
+        if (extended && PBRSampleRasterLight(light,s,roughness,i,true,lightSample,distance))
             result += PBRShadeLightSample(s,lightSample,roughness);
     }
     return result/float(count);
