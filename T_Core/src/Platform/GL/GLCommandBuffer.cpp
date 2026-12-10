@@ -327,6 +327,7 @@ void GLCommandBuffer::ResourceBarrier(BarrierFlags flags)
     // RDG also uses TextureFetch for CopySrc. glCopyImageSubData requires the
     // texture-update barrier when its source was last written by imageStore.
     if (flags & BarrierFlags::TextureFetch)  bits |= GL_TEXTURE_FETCH_BARRIER_BIT | GL_TEXTURE_UPDATE_BARRIER_BIT;
+    if (flags & BarrierFlags::HostRead)        bits |= GL_BUFFER_UPDATE_BARRIER_BIT;
     if (flags & BarrierFlags::StorageBuffer)   bits |= GL_SHADER_STORAGE_BARRIER_BIT;
     if (flags & BarrierFlags::Framebuffer)     bits |= GL_FRAMEBUFFER_BARRIER_BIT;
     if (flags & BarrierFlags::IndirectCommand) bits |= GL_COMMAND_BARRIER_BIT;

@@ -2,7 +2,7 @@
 #include <Pipeline/Passes/PassCommon.h>
 #include "Pipeline/RenderPassRegistry.h"
 #include "Pipeline/Passes/ForwardMeshRenderer.h"
-#include "Scene/LocalLights.h"
+#include "LocalLightSettings.h"
 #include <glm/gtc/constants.hpp>
 #include <array>
 #include <cmath>
@@ -575,8 +575,8 @@ REGISTER_RENDER_PASS(DeferredLightPass, "DeferredLight", "Base", 13, false)
 class DeferredLocalLightPass : public RenderGraphPass
 {
 public:
-	DeferredLocalLightPass(Ref<Scene> scene, Ref<RGFrameData> frameData)
-		: m_Scene(std::move(scene)), m_FrameData(std::move(frameData))
+	DeferredLocalLightPass(Ref<Scene> scene, Ref<RGFrameData> frameData, Ref<LocalLightSettings> settings = CreateRef<LocalLightSettings>())
+		: m_Settings(std::move(settings)), m_Scene(std::move(scene)), m_FrameData(std::move(frameData))
 	{
 		m_LightingUBO = RHIBuffer::Create(BufferDesc{
 			sizeof(DeferredLightDrawUBO), BufferUsage::Uniform, true, nullptr });
@@ -716,7 +716,7 @@ public:
 	void Execute(RenderGraphContext& context) override
 	{
 		std::vector<DeferredGPULight> localLights;
-		for (const auto& light : GatherLocalLights(*m_Scene, false))
+		for (const auto& light : m_Settings->Collect(*m_Scene))
 		{
 			const int type = static_cast<int>(light.positionType.w + 0.5f);
 			if ((type == 1 || type == 2) && light.colorIntensity.w > 0.0f && light.params.x > 0.0f)
@@ -864,6 +864,7 @@ public:
 	}
 
 private:
+	Ref<LocalLightSettings> m_Settings;
 	struct LightVolumePushConstants
 	{
 		glm::mat4 ModelViewProj;

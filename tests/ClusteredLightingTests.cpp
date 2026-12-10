@@ -134,8 +134,10 @@ int main() try {
         return Light{glm::vec4(-towardEye,0), {1,0.6f,0.2f,1},
             glm::vec4(glm::vec3(invView*glm::vec4(pos,1)), spot ? 2.0f : 1.0f), {range,1,20,65}};
     };
-    GLuint buffers[3];
-    glGenBuffers(3,buffers);
+    GLuint buffers[4];
+    glGenBuffers(4,buffers);
+    uint32_t stats[6]{};
+    Buffer(buffers[3],GL_SHADER_STORAGE_BUFFER,3,sizeof(stats),stats);
     auto render = [&] {
         glBindTexture(GL_TEXTURE_2D,output);
         glTexSubImage2D(GL_TEXTURE_2D,0,0,0,Width,Height,GL_RGBA,GL_FLOAT,baseImage.data());
@@ -176,6 +178,29 @@ int main() try {
         }
         Require(empty>0 && (overflow>0)==(count>int(Capacity)), "empty or overflowing clusters");
         Pixels clustered = render();
+        frame.depths.w = 2;
+        Buffer(buffers[0],GL_UNIFORM_BUFFER,0,sizeof(frame),&frame);
+        uint32_t counters[6]{};
+        Buffer(buffers[3],GL_SHADER_STORAGE_BUFFER,3,sizeof(counters),counters);
+        glUseProgram(cull);
+        glDispatchCompute((Columns+3)/4,(Rows+3)/4,Slices);
+        glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+        Pixels diagnostic = render();
+        glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER,buffers[3]);
+        glGetBufferSubData(GL_SHADER_STORAGE_BUFFER,0,sizeof(counters),counters);
+        Require(counters[0]==empty && counters[1]==overflow, "cluster diagnostic counters");
+        Require((counters[3]>Capacity)==(overflow>0) && (counters[4]>0)==(count>0), "peak and evaluations");
+        Require(diagnostic==clustered, "diagnostics changed shading");
+        frame.depths.w = 1;
+        Buffer(buffers[0],GL_UNIFORM_BUFFER,0,sizeof(frame),&frame);
+        Pixels heat = render();
+        bool magenta = false;
+        for (auto pixel : heat)
+            magenta |= pixel.r==1 && pixel.g==0 && pixel.b==1;
+        Require(magenta==(overflow>0), "overflow heatmap");
+        frame.depths.w = 0;
+        Buffer(buffers[0],GL_UNIFORM_BUFFER,0,sizeof(frame),&frame);
         for (size_t i=0; i<lists.size(); i+=Capacity+1) lists[i]=Capacity+1;
         Buffer(buffers[2],GL_SHADER_STORAGE_BUFFER,2,bytes,lists.data());
         Pixels reference = render(); // every pixel evaluates every point and spot light

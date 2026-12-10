@@ -558,7 +558,8 @@ void VulkanExampleLayer::OnImGuiRender()
 		{
 			m_PassManager.DrawControls();
 #if TS_DEFERRED_LIGHT_MODE == TS_DEFERRED_LIGHT_MODE_UE_TIERED
-			ImGui::BeginDisabled(!m_PassManager.IsPassEnabled("Gbuffer") ||
+			if (ImGui::Button("Lighting Benchmark...")) m_Benchmark.open = true;
+			ImGui::BeginDisabled(m_Benchmark.running || !m_PassManager.IsPassEnabled("Gbuffer") ||
 				!m_PassManager.IsPassEnabled("DeferredLight"));
 			if (ImGui::Checkbox("Clustered local lights", &m_ClusteredLights))
 				m_GraphDirty = true;
@@ -580,6 +581,18 @@ void VulkanExampleLayer::OnImGuiRender()
 			m_PassManager.ClearRebuildFlag();
 		}
 	}
+#if TS_DEFERRED_LIGHT_MODE == TS_DEFERRED_LIGHT_MODE_UE_TIERED
+	if (m_Benchmark.open || m_Benchmark.running)
+	{
+		const bool ready = currentcamera && m_ViewPortSize.x > 0 && m_ViewPortSize.y > 0 &&
+			m_GraphBuiltWidth && m_GraphBuiltHeight &&
+			m_PassManager.IsPassEnabled("Gbuffer") && m_PassManager.IsPassEnabled("DeferredLight");
+		m_Benchmark.graphMs = m_GraphTimer ? m_GraphTimer->GetMilliseconds() : -1;
+		m_Benchmark.Draw(m_ClusteredLights, m_GraphDirty, ready, {m_GraphBuiltWidth, m_GraphBuiltHeight},
+			currentcamera ? currentcamera->GetViewFront() : glm::mat4(1),
+			currentcamera ? currentcamera->GetProj() : glm::mat4(1));
+	}
+#endif
 }
 void VulkanExampleLayer::OnEvent(Eventing::Event<>& event)
 {
@@ -962,10 +975,10 @@ void VulkanExampleLayer::BuildRenderGraph(uint32_t width, uint32_t height)
 		{
 #if TS_DEFERRED_LIGHT_MODE == TS_DEFERRED_LIGHT_MODE_UE_TIERED
 			if (m_ClusteredLights)
-				m_RenderGraph.AddPass(CreateRef<ClusteredLocalLightPass>(m_Context, m_GraphFrameData), "Base");
+				m_RenderGraph.AddPass(CreateRef<ClusteredLocalLightPass>(m_Context, m_GraphFrameData, m_Benchmark.settings), "Base");
 			else
 			{
-				auto localLight = CreateRef<DeferredLocalLightPass>(m_Context, m_GraphFrameData);
+				auto localLight = CreateRef<DeferredLocalLightPass>(m_Context, m_GraphFrameData, m_Benchmark.settings);
 				localLight->SetViewportSize(width, height);
 				m_RenderGraph.AddPass(localLight, "Base");
 			}

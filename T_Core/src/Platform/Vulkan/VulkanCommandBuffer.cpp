@@ -536,6 +536,11 @@ void VulkanCommandBuffer::ResourceBarrier(BarrierFlags flags)
         barrier.dstAccessMask |= VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
         dstStages |= VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     }
+    if (flags & BarrierFlags::HostRead)
+    {
+        barrier.dstAccessMask |= VK_ACCESS_HOST_READ_BIT;
+        dstStages |= VK_PIPELINE_STAGE_HOST_BIT;
+    }
     if (flags & BarrierFlags::IndirectCommand)
     {
         barrier.dstAccessMask |= VK_ACCESS_INDIRECT_COMMAND_READ_BIT;

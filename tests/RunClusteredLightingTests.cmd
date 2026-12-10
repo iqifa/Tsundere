@@ -1,6 +1,7 @@
 @echo off
 setlocal
-call "C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat"
+for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%i"
+call "%VSROOT%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
 if errorlevel 1 exit /b 1
 if not defined VULKAN_SDK set "VULKAN_SDK=C:\VulkanSDK\1.4.357.0"
 set "PATH=%VULKAN_SDK%\Bin;Dependence\lib\GLEW;%PATH%"

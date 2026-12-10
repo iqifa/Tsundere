@@ -46,8 +46,18 @@ void main()
 
         ++count;
         if (count > u_Scene.w)
-            break; // overflow marker: the shading pass will evaluate all local lights
+        {
+            if (CollectCounters()) continue; // count exact overlap only during inspection
+            break;
+        }
         entries[offset + count] = i;
     }
-    entries[offset] = count;
+    if (CollectCounters())
+    {
+        if (count == 0u) atomicAdd(emptyCount, 1u);
+        if (count > u_Scene.w) atomicAdd(overflowCount, 1u);
+        atomicAdd(totalCandidates, count);
+        atomicMax(peakCandidates, count);
+    }
+    entries[offset] = min(count, u_Scene.w + 1u);
 }

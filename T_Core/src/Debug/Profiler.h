@@ -23,6 +23,7 @@ namespace Engine {
 	{
 		std::string name;
 		std::string group;
+		bool freshGpu = false;
 		double gpuMs = -1.0; // -1.0 when query result is not yet available or unsupported
 		double cpuMs = 0.0;
 		uint32_t drawCalls = 0;
@@ -98,7 +99,7 @@ namespace Engine {
 			double cpuMs,
 			uint32_t drawCalls,
 			uint32_t dispatchCalls,
-			uint64_t triangles);
+			uint64_t triangles, bool freshGpu = false);
 
 		// Render command counters (called from GLCommandBuffer / VulkanCommandBuffer)
 		static void RecordDraw(uint32_t vertexCount, uint32_t triangleCount);

@@ -28,13 +28,27 @@ void main()
     float viewDepth = -(u_View * vec4(world, 1.0)).z;
     uint offset = ClusterOffset(uvec3(pixel / u_Grid.w, DepthSlice(viewDepth)));
     uint count = entries[offset];
+    bool overflow = count > u_Scene.w;
+    uint iterations = overflow ? u_Scene.z : count;
+    if ((uint(u_DepthRange.w) & 1u) != 0u)
+    {
+        float t = float(count) / float(u_Scene.w);
+        vec3 cold = vec3(0.01, 0.05, 0.55), mid = vec3(0.0, 0.85, 0.34);
+        vec3 color = t < 0.5 ? mix(cold, mid, 2.0*t) : mix(mid, vec3(1,0.12,0), 2.0*t-1.0);
+        if (overflow) color = vec3(1,0,1);
+        imageStore(u_Light, p, vec4(color, imageLoad(u_Light, p).a));
+        return;
+    }
     if (count == 0u)
         return;
 
     GBufferSurface g = ReadGBuffer(p);
     Surface s = MakePBRSurface(world, g.normal, u_Eye.xyz - world, g.baseColor, g.metallic);
-    bool overflow = count > u_Scene.w;
-    uint iterations = overflow ? u_Scene.z : count;
+    if (CollectCounters())
+    {
+        uint prev = atomicAdd(evaluationsLow, iterations);
+        if (prev + iterations < prev) atomicAdd(evaluationsHigh, 1u);
+    }
     vec3 local = vec3(0.0);
     for (uint i = 0u; i < iterations; ++i)
     {

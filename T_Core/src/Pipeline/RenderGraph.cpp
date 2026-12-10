@@ -341,7 +341,8 @@ void RenderGraph::Execute(RHIContext& context)
             cpuMs,
             afterStats.drawCalls - beforeStats.drawCalls,
             afterStats.dispatchCalls - beforeStats.dispatchCalls,
-            afterStats.triangles - beforeStats.triangles);
+            afterStats.triangles - beforeStats.triangles,
+            pass.gpuTimer && pass.gpuTimer->HasNewResult());
     }
 
     for (auto& resource : resources_)

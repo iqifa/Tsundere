@@ -9,8 +9,15 @@ layout(std140, binding = 0) uniform ClusterFrame
     vec4 u_Eye;
     uvec4 u_Grid;       // columns, rows, slices, tile edge in pixels
     uvec4 u_Scene;      // viewport width, height, number of lights, list capacity
-    vec4 u_DepthRange;  // near, far, log(far/near), unused
+    vec4 u_DepthRange;  // near, far, log(far/near), flags: 1 heatmap, 2 diagnostics
 };
+
+layout(std430, binding = 3) buffer ClusterCounters
+{
+    uint emptyCount, overflowCount, totalCandidates, peakCandidates;
+    uint evaluationsLow, evaluationsHigh;
+};
+bool CollectCounters() { return (uint(u_DepthRange.w) & 2u) != 0u; }
 
 uint ClusterOffset(uvec3 cell)
 {
