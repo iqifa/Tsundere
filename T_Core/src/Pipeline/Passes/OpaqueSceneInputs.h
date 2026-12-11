@@ -13,7 +13,8 @@ struct OpaqueSceneInputs
 
 	Format ColorFormat() const
 	{
-		return colorName && (std::strcmp(colorName, "ForwardOpaque.SceneColor") == 0 ||
+		return colorName && (std::strcmp(colorName, "ShadowDenoise.SceneColor") == 0 ||
+			std::strcmp(colorName, "ForwardOpaque.SceneColor") == 0 ||
 			std::strcmp(colorName, "DeferredLight.Light") == 0)
 			? Format::RGBA16F : Format::RGBA8_UNORM;
 	}
@@ -32,6 +33,14 @@ inline OpaqueSceneInputs ReadOpaqueSceneInputs(RenderGraphBuilder& builder)
 		return OpaqueSceneInputs{ color, depth, builder.ReadTexture(color),
 			builder.ReadTexture(depth), builder.ReadTexture(velocity) };
 	};
+	const auto filtered = builder.ReadTexture("ShadowDenoise.SceneColor");
+	if (filtered.id != InvalidResourceId)
+	{
+		const bool mixed = builder.ReadTexture("ForwardOpaque.Depth").id != InvalidResourceId;
+		const char* depth = mixed ? "ForwardOpaque.Depth" : "Geometry.Depth";
+		return { "ShadowDenoise.SceneColor", depth, filtered, builder.ReadTexture(depth),
+			builder.ReadTexture(mixed ? "ForwardOpaque.Velocity" : "Geometry.Velocity") };
+	}
 	const auto mixed = read("ForwardOpaque.SceneColor", "ForwardOpaque.Depth", "ForwardOpaque.Velocity");
 	if (mixed.IsValid())
 		return mixed;

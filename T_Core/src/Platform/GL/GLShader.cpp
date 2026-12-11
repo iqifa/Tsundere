@@ -431,7 +431,7 @@ Ref<RHIShader> RHIShader::Create(
 	return GLShader::Create(filepath, name);
 }
 
-Ref<RHIShader> RHIShader::CreateRayShadowVariant(const std::string&)
+Ref<RHIShader> RHIShader::CreateRayShadowVariant(const std::string&, bool)
 {
 	return nullptr;
 }

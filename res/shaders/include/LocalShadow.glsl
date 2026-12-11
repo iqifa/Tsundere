@@ -157,11 +157,15 @@ float LocalLightVisibility(int lightIndex, Light light, Surface surface)
 }
 
 // In ray mode, visibility is evaluated inside the BRDF integral, after
-// choosing actual emitter samples. Keep the seed fixed across frames.
+// choosing actual emitter samples. Raw previews keep a stable seed.
 float RasterShadowVisibility(int index, Light light, inout Surface s, ivec2 pixel)
 {
 #ifdef TS_RAY_SHADOWS
+#ifdef TS_DENOISE_SHADOWS
+    s.shadowSeed = ShadowSeed(pixel, uint(index));
+#else
     s.shadowSeed = uint(pixel.x) * 1973u ^ uint(pixel.y) * 9277u ^ uint(index) * 26699u;
+#endif
     return 1.0;
 #else
     float visibility = LocalLightVisibility(index, light, s);

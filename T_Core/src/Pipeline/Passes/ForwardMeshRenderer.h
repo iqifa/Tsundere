@@ -98,11 +98,12 @@ public:
 		m_CameraUBO->Upload(&camera, sizeof(camera));
 		if (m_GBuffer)
 			return;
-		if (m_ShadowTLAS != frameData.ShadowTLAS)
+		if (m_ShadowTLAS != frameData.ShadowTLAS || m_ShadowSampling != frameData.ShadowSampling)
 		{
 			m_ShaderStates.clear();
 			m_RejectedShaders.clear();
 			m_ShadowTLAS = frameData.ShadowTLAS;
+			m_ShadowSampling = frameData.ShadowSampling;
 		}
 		const auto shadowedDirectional = shadowTex ? frameData.ShadowedDirectional : entt::null;
 		const auto& cascades = frameData.DirectionalCascades;
@@ -311,7 +312,7 @@ private:
 		ShaderState state;
 		state.sourceShader = shader;
 		state.shader = m_ShadowTLAS && reflection.FindStorageBlock(4) && reflection.FindUniformBlock(7)
-			? RHIShader::CreateRayShadowVariant(shader->GetPath()) : shader;
+			? RHIShader::CreateRayShadowVariant(shader->GetPath(), m_ShadowSampling && !reflection.Transparent) : shader;
 		state.hasDescriptors = !reflection.UniformBlocks.empty() || !reflection.SampledImages.empty() || !reflection.StorageBlocks.empty();
 		state.descriptors = RHIDescriptorSet::Create();
 		if (!state.descriptors)
@@ -410,6 +411,8 @@ private:
         const auto& reflection = state.shader->GetReflection();
         if (m_ShadowTLAS && !reflection.AccelerationStructures.empty())
             state.descriptors->BindAccelerationStructure(22, m_ShadowTLAS);
+        if (m_ShadowSampling && reflection.FindUniformBlock(23))
+            state.descriptors->BindUniformBuffer(23, m_ShadowSampling);
         if (m_CascadeUBO && reflection.FindUniformBlock(0)) state.descriptors->BindUniformBuffer(0, m_CascadeUBO);
         if (reflection.FindUniformBlock(1)) state.descriptors->BindUniformBuffer(1, m_FrameUBO);
         if (reflection.FindUniformBlock(2)) state.descriptors->BindUniformBuffer(2, m_CameraUBO);
@@ -485,6 +488,7 @@ private:
 	Ref<RHIBuffer> m_CameraUBO;
 	Ref<RHIBuffer> m_FrameUBO;
 	Ref<RHIBuffer> m_CascadeUBO;
+	Ref<RHIBuffer> m_ShadowSampling;
 	Ref<RHIRayTracingScene> m_ShadowTLAS;
 	Ref<RHIBuffer> m_LocalShadowUBO;
 	Ref<RHIBuffer> m_NormalMapUBO;

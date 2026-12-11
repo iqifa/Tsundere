@@ -110,6 +110,25 @@ public:
 				builder.SetDepthOutput(m_Depth, RGLoadOp::Clear, 1.0f);
 		}
 
+		if (m_FrameData->DenoiseShadows())
+		{
+			for (uint32_t i = 0; i < 2; ++i)
+			{
+				const std::string name = i ? "SoftVisible" : "SoftFull";
+				auto resolved = builder.CreateTexture(name, colorDesc);
+				auto target = resolved;
+				if (m_SampleCount > 1)
+				{
+					auto ms = colorDesc;
+					ms.sampleCount = m_SampleCount;
+					ms.usage = TextureUsage::ColorAttachment;
+					target = builder.CreateTexture(name + "MS", ms);
+				}
+				builder.SetColorOutput(2 + i, target);
+				if (m_SampleCount > 1) builder.SetColorResolve(2 + i, resolved);
+			}
+		}
+
 		if (usePreZ != m_UsingPreZ)
 		{
 			m_UsingPreZ = usePreZ;
@@ -138,6 +157,7 @@ public:
 
 		PipelineDesc desc = m_CubePipelineDesc;
 		desc.renderingSignature.colorFormats = { Format::RGBA16F, Format::RG16F };
+		if (m_FrameData->DenoiseShadows()) desc.renderingSignature.colorFormats.resize(4, Format::RGBA16F);
 		desc.renderingSignature.depthFormat = Format::D24_UNORM_S8_UINT;
 		desc.renderingSignature.sampleCount = m_SampleCount;
 		m_MeshRenderer.ConfigurePipeline(std::move(desc));

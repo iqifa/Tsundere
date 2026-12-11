@@ -21,6 +21,10 @@ layout(std140, binding = 0) uniform PerPass_DeferredLighting
 
 layout(std430, binding = 4) readonly buffer UnlitTileList { uint unlitTiles[]; };
 layout(rgba16f, binding = 5) writeonly uniform image2D u_LightOutput;
+#ifdef TS_DENOISE_SHADOWS
+layout(rgba16f, binding = 24) writeonly uniform image2D u_SoftFull;
+layout(rgba16f, binding = 25) writeonly uniform image2D u_SoftVisible;
+#endif
 layout(binding = 13) uniform sampler2D u_Depth;
 
 void main()
@@ -35,6 +39,10 @@ void main()
     if (depth >= 1.0)
         return;
 
+#ifdef TS_DENOISE_SHADOWS
+    imageStore(u_SoftFull, pixel, vec4(0));
+    imageStore(u_SoftVisible, pixel, vec4(0));
+#endif
     GBufferSurface g = ReadGBuffer(pixel);
     imageStore(u_LightOutput, pixel, vec4(g.baseColor + g.emissive, 1.0));
 }

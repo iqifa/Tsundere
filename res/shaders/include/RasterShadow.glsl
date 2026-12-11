@@ -19,11 +19,20 @@ struct RasterLighting
 #ifdef TS_RAY_SHADOWS
 layout(binding = 22) uniform accelerationStructureEXT u_ShadowTLAS;
 
+#ifdef TS_DENOISE_SHADOWS
+#include "ShadowSampling.glsl"
+#endif
+
 float ShadowRandom(inout uint state)
 {
     state = state * 747796405u + 2891336453u;
     uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
-    return float(((word >> 22u) ^ word) >> 8u) * (1.0 / 16777216.0);
+    float u = float(((word >> 22u) ^ word) >> 8u) * (1.0 / 16777216.0);
+#ifdef TS_DENOISE_SHADOWS
+    return fract(u + shadowPhase);
+#else
+    return u;
+#endif
 }
 
 float RayVisibility(Surface s, vec4 ray)
@@ -86,8 +95,14 @@ void AddRasterSample(inout RasterLighting a, uint i, vec3 value, vec3 direction,
 vec3 ResolveRasterLighting(RasterLighting a, Surface s, uint count)
 {
 #ifdef TS_RAY_SHADOWS
+#ifdef TS_DENOISE_SHADOWS
+    if (count > 1u) softFull += (a.sum + a.second) / float(count);
+#endif
     if (a.weights.x > 0.0) a.sum *= RayVisibility(s, a.firstRay);
     if (a.weights.y > 0.0) a.sum += a.second * RayVisibility(s, a.secondRay);
+#ifdef TS_DENOISE_SHADOWS
+    if (count > 1u) softVisible += a.sum / float(count);
+#endif
 #endif
     return a.sum / float(count);
 }

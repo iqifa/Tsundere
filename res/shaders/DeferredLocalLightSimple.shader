@@ -30,6 +30,8 @@ void main()
 #include "include/DeferredShading.glsl"
 layout(binding = 21) uniform sampler2D u_LocalShadowMap;
 #include "include/LocalShadow.glsl"
+#define TS_SHADOW_SLOT 1
+#include "include/ShadowSignal.glsl"
 
 layout(location = 0) flat in int v_LightIndex;
 layout(location = 0) out vec4 o_Color;
@@ -71,4 +73,7 @@ void main()
     float visibility = RasterShadowVisibility(v_LightIndex, lights[v_LightIndex], surf, pixel);
     vec3 contrib = visibility * EvaluateSimpleLight(lights[v_LightIndex], surf, g.roughness);
     o_Color = vec4(contrib, 0.0);
+#ifdef TS_DENOISE_SHADOWS
+    StoreShadow(vec3(0));
+#endif
 }

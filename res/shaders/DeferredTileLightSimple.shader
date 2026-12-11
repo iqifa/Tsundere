@@ -12,6 +12,8 @@ layout(binding = 20) uniform sampler2D u_ShadowMap;
 #include "include/DirectionalCSM.glsl"
 layout(binding = 21) uniform sampler2D u_LocalShadowMap;
 #include "include/LocalShadow.glsl"
+#define TS_SHADOW_COMPUTE
+#include "include/ShadowSignal.glsl"
 
 layout(std140, binding = 0) uniform PerPass_DeferredLighting
 {
@@ -57,6 +59,9 @@ void main()
     GBufferSurface g = ReadGBuffer(pixel);
     if (g.shadingModel == TS_UNLIT)
     {
+#ifdef TS_DENOISE_SHADOWS
+        StoreShadow(pixel, vec3(0));
+#endif
         imageStore(u_LightOutput, pixel, vec4(g.baseColor + g.emissive, 1.0));
         return;
     }
@@ -79,4 +84,7 @@ void main()
         result += vis * EvaluateSimpleLight(lights[i], surf, g.roughness);
     }
     imageStore(u_LightOutput, pixel, vec4(result, 1.0));
+#ifdef TS_DENOISE_SHADOWS
+    StoreShadow(pixel, surf.N);
+#endif
 }

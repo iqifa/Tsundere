@@ -119,6 +119,17 @@ public:
 
 		m_DeferredLight = builder.CreateTexture("Light", colorDesc);
 		builder.Export(m_DeferredLight);
+		if (m_FrameData->DenoiseShadows())
+		{
+			m_Soft[0] = builder.CreateTexture("SoftFull", colorDesc);
+			m_Soft[1] = builder.CreateTexture("SoftVisible", colorDesc);
+#if TS_DEFERRED_LIGHT_MODE == TS_DEFERRED_LIGHT_MODE_UBER || TS_DEFERRED_DIRECTIONAL_FULLSCREEN_COMPLEX
+			builder.SetColorOutput(1, m_Soft[0]);
+			builder.SetColorOutput(2, m_Soft[1]);
+#else
+			for (auto h : m_Soft) builder.WriteTexture(h);
+#endif
+		}
 
 #if TS_DEFERRED_LIGHT_MODE == TS_DEFERRED_LIGHT_MODE_UBER || TS_DEFERRED_DIRECTIONAL_FULLSCREEN_COMPLEX
 		builder.SetColorOutput(0, m_DeferredLight, RGLoadOp::Clear, { 0, 0, 0, 0 });
@@ -313,6 +324,9 @@ public:
 		m_TileLightDescSet->BindStorageBuffer(3, m_ComplexTileBuffer);
 		m_TileLightDescSet->BindStorageBuffer(4, m_UnlitTileBuffer);
 		m_TileLightDescSet->BindStorageTexture(5, lightOut, ImageAccess::WriteOnly, 5);
+		if (m_FrameData->DenoiseShadows())
+			for (uint32_t i = 0; i < 2; ++i)
+				m_TileLightDescSet->BindStorageTexture(24+i, context.GetTexture(m_Soft[i]), ImageAccess::WriteOnly, 24+i);
 		m_TileLightDescSet->BindTexture(10, normalTex ? normalTex : m_DefaultTex.get(), 10);
 		m_TileLightDescSet->BindTexture(11, albedoTex ? albedoTex : m_DefaultTex.get(), 11);
 		m_TileLightDescSet->BindTexture(12, specularTex ? specularTex : m_DefaultTex.get(), 12);
@@ -461,7 +475,7 @@ private:
 	void InitTileComputeResources()
 	{
 		m_TileClassifyShader = RHIShader::CreateCompute("res/shaders/DeferredTileClassify.shader");
-		m_TileLightUnlitShader = RHIShader::CreateCompute("res/shaders/DeferredTileLightUnlit.shader");
+		m_TileLightUnlitShader = m_FrameData->LightingShader("res/shaders/DeferredTileLightUnlit.shader", true);
 		m_TileLightSimpleShader = m_FrameData->LightingShader("res/shaders/DeferredTileLightSimple.shader", true);
 		m_TileLightComplexShader = m_FrameData->LightingShader("res/shaders/DeferredTileLightComplex.shader", true);
 		ValidateShaderLayout(m_TileLightSimpleShader);
@@ -494,6 +508,9 @@ private:
 			m_TileLightDescSet->BindStorageBuffer(3, m_ComplexTileBuffer);
 			m_TileLightDescSet->BindStorageBuffer(4, m_UnlitTileBuffer);
 			m_TileLightDescSet->BindStorageTexture(5, m_DefaultTex.get(), ImageAccess::WriteOnly, 5);
+			if (m_FrameData->DenoiseShadows())
+				for (uint32_t i = 24; i <= 25; ++i)
+					m_TileLightDescSet->BindStorageTexture(i, nullptr, ImageAccess::WriteOnly, i);
 			m_TileLightDescSet->BindTexture(10, m_DefaultTex, 10);
 			m_TileLightDescSet->BindTexture(11, m_DefaultTex, 11);
 			m_TileLightDescSet->BindTexture(12, m_DefaultTex, 12);
@@ -551,6 +568,7 @@ private:
 	Ref<Scene> m_Scene;
 	Ref<RGFrameData> m_FrameData;
 
+	RGTextureHandle m_Soft[2];
 	RGTextureHandle m_ShadowAtlas;
 	RGTextureHandle m_LocalShadowAtlas;
 	Ref<RHIBuffer> m_CascadeUBO;
@@ -687,6 +705,11 @@ public:
 		builder.DescribeTextureCopy(m_Depth, m_DepthCopy);
 
 		builder.SetColorOutput(0, m_Light, RGLoadOp::Load);
+		if (m_FrameData->DenoiseShadows())
+		{
+			builder.SetColorOutput(1, builder.ReadTexture("DeferredLight.SoftFull", RGAccess::RenderTarget), RGLoadOp::Load);
+			builder.SetColorOutput(2, builder.ReadTexture("DeferredLight.SoftVisible", RGAccess::RenderTarget), RGLoadOp::Load);
+		}
 		builder.SetDepthOutput(m_Depth, RGLoadOp::Load, 1.0f, false);
 		builder.SetStencilOps(RGLoadOp::Load, 0);
 
@@ -1106,6 +1129,11 @@ public:
 		}
 		builder.SetColorOutput(0, m_Outputs[0], RGLoadOp::Load);
 		builder.SetColorOutput(1, m_Outputs[1], RGLoadOp::Load);
+		if (m_FrameData->DenoiseShadows())
+		{
+			builder.SetColorOutput(2, builder.ReadTexture("DeferredLight.SoftFull", RGAccess::RenderTarget), RGLoadOp::Load);
+			builder.SetColorOutput(3, builder.ReadTexture("DeferredLight.SoftVisible", RGAccess::RenderTarget), RGLoadOp::Load);
+		}
 		builder.SetDepthOutput(m_Outputs[2], RGLoadOp::Load);
 
 		PipelineDesc pipe;
@@ -1115,6 +1143,7 @@ public:
 		pipe.depthOp = CompareOp::LessEqual;
 		pipe.pushConstantSize = sizeof(DrawPushConstants);
 		pipe.renderingSignature.colorFormats = { Format::RGBA16F, Format::RG16F };
+		if (m_FrameData->DenoiseShadows()) pipe.renderingSignature.colorFormats.resize(4, Format::RGBA16F);
 		pipe.renderingSignature.depthFormat = Format::D24_UNORM_S8_UINT;
 		m_Renderer.ConfigurePipeline(std::move(pipe));
 	}
