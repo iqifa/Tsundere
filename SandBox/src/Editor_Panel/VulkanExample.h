@@ -37,11 +37,19 @@ private:
 	void DrawSkyboxSettings();
 	void SaveSkyboxSettings();
 	void DrawLightmapPanel();
+	void ReleaseLightmapPreview();
 	std::future<std::shared_ptr<Lightmap::Data>> m_LightmapJob;
 	uint64_t m_BakeSceneRevision = 0;
 	SceneChanges::Versions m_BakeVersions{};
 	int m_BakeRays = 16;
+	int m_BakeCellSize = static_cast<int>(Lightmap::DefaultCell);
 	std::string m_BakeStatus;
+	std::weak_ptr<const Lightmap::Data> m_LightmapPreviewOwner;
+	Lightmap::Key m_LightmapPreviewKey{ 0, 0 };
+	bool m_HasLightmapPreviewKey = false;
+	int m_LightmapPreviewFilter = 0; // 0 = Nearest, 1 = Linear
+	Ref<RHITexture2D> m_LightmapPreviewTex;
+	ImTextureID m_LightmapPreviewImGuiID = ImTextureID_Invalid;
 
 	enum class ViewportTool { Select, Move, Rotate, Scale };
 	ViewportTool m_ViewportTool = ViewportTool::Move;

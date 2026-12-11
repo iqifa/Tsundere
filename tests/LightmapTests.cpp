@@ -86,6 +86,20 @@ namespace
         try { Lightmap::Read(truncated); } catch (const std::runtime_error&) { rejected = true; }
         Check(rejected, "truncated atlas rejected");
 
+        // Verify custom cell resolution, memory estimation, and serialization round-trip.
+        const auto est8 = Lightmap::EstimateBakeMemory(scene, 8);
+        Check(est8.atlasCount == 2 && est8.totalTexels == 128 && est8.cpuBytes == 512, "estimate bake memory for cell 8");
+        auto highRes = Lightmap::StartBake(scene, 8, 8).get();
+        const auto& hiAtlas = highRes->atlases.at({10, 0});
+        Check(hiAtlas.cell == 8 && hiAtlas.rgba.size() == 8 * 8 * 4, "custom cell resolution bake");
+        const auto hiStats = Lightmap::ComputeMemoryStats(highRes.get());
+        Check(hiStats.atlasCount == 2 && hiStats.totalTexels == 128 && hiStats.cpuBytes == 512, "compute memory stats for cell 8");
+        std::stringstream ssHigh;
+        Lightmap::Write(ssHigh, highRes.get());
+        auto restoredHigh = Lightmap::Read(ssHigh);
+        Check(restoredHigh && restoredHigh->atlases.at({10, 0}).cell == 8 &&
+            restoredHigh->atlases.at({10, 0}).rgba == hiAtlas.rgba, "custom cell resolution round trip");
+
         GLuint fbo{}, attachments[2]{}, depth{};
         glGenFramebuffers(1, &fbo);
         glBindFramebuffer(GL_FRAMEBUFFER, fbo);

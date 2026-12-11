@@ -42,7 +42,7 @@ namespace Lightmap
             std::vector<LocalLightData> lights;
         };
 
-        Inputs Gather(Scene& scene)
+        Inputs Gather(Scene& scene, uint32_t cell)
         {
             Inputs in;
             in.lights = GatherLocalLights(scene, true);
@@ -64,10 +64,10 @@ namespace Lightmap
                         renderer.materials[i < renderer.materials.size() ? i : 0].get();
                     if (mat && mat->GetShader() && (mat->GetShader()->GetReflection().Transparent ||
                         mat->GetShader()->GetReflection().ShadingModel == DeferredShadingModel::Unlit)) continue;
-                    const uint64_t side = Side(static_cast<uint32_t>(mesh.indices.size() / 3));
+                    const uint64_t side = Side(static_cast<uint32_t>(mesh.indices.size() / 3), cell);
                     texels += side * side;
                     if (texels > MaxTexels)
-                        throw std::runtime_error("Lightmap exceeds 4M texels. Reduce the selected static geometry.");
+                        throw std::runtime_error("Lightmap exceeds 4M texels. Lower resolution or reduce static geometry.");
                     auto [it, inserted] = meshIndices.emplace(&mesh, static_cast<uint32_t>(in.meshes.size()));
                     if (inserted)
                     {
@@ -171,17 +171,20 @@ namespace Lightmap
             return sum / float(samples);
         }
 
-        Atlas BakeAtlas(const Inputs& in, const BVHSceneData& bvh, size_t index, int samples)
+        Atlas BakeAtlas(const Inputs& in, const BVHSceneData& bvh, size_t index, int samples, uint32_t cell)
         {
             const auto& instance = in.instances[index];
             const auto& mesh = in.meshes[instance.meshIndex];
+            const uint32_t intervals = cell - 3;
             Atlas a;
             a.model = instance.objectToWorld;
             a.geometry = in.surfaces[index].geometry;
             a.triangles = uint32_t(mesh.indices.size() / 3);
-            const uint32_t side = Side(a.triangles);
+            a.cell = cell;
+            const uint32_t side = Side(a.triangles, cell);
             const glm::mat3 normals = glm::transpose(glm::inverse(glm::mat3(a.model)));
             std::vector<glm::vec3> pixels(side * side, glm::vec3(0));
+            std::vector<glm::vec3> grid((intervals + 1) * (intervals + 1));
             float peak = 0;
             for (uint32_t tri = 0; tri < a.triangles; ++tri)
             {
@@ -194,29 +197,29 @@ namespace Lightmap
                 }
                 const glm::vec3 face = glm::cross(p[1] - p[0], p[2] - p[0]);
                 if (!(glm::dot(face, face) > 1e-20f)) continue;
-                glm::vec3 grid[Intervals + 1][Intervals + 1]{};
-                for (uint32_t y = 0; y <= Intervals; ++y)
-                    for (uint32_t x = 0; x + y <= Intervals; ++x)
+                std::fill(grid.begin(), grid.end(), glm::vec3(0));
+                for (uint32_t y = 0; y <= intervals; ++y)
+                    for (uint32_t x = 0; x + y <= intervals; ++x)
                     {
                         // Tiny inset keeps shared edges on their own face.
-                        const float u = (x + 0.003f) / (Intervals + 0.009f), v = (y + 0.003f) / (Intervals + 0.009f);
+                        const float u = (x + 0.003f) / (intervals + 0.009f), v = (y + 0.003f) / (intervals + 0.009f);
                         glm::vec3 normal = n[0] * (1-u-v) + n[1]*u + n[2]*v;
                         if (!(glm::dot(normal, normal) > 1e-14f)) normal = face;
                         auto color = Bounce(p[0]*(1-u-v) + p[1]*u + p[2]*v, glm::normalize(normal), in, bvh, samples);
                         if (!std::isfinite(color.x) || !std::isfinite(color.y) || !std::isfinite(color.z))
                             throw std::runtime_error("Non-finite lightmap radiance");
-                        grid[y][x] = glm::max(color, glm::vec3(0));
+                        grid[y * (intervals + 1) + x] = glm::max(color, glm::vec3(0));
                         peak = std::max({peak, color.x, color.y, color.z});
                     }
-                const uint32_t ox = tri % (side / Cell) * Cell, oy = tri / (side / Cell) * Cell;
-                for (uint32_t y = 0; y < Cell; ++y)
-                    for (uint32_t x = 0; x < Cell; ++x)
+                const uint32_t ox = tri % (side / cell) * cell, oy = tri / (side / cell) * cell;
+                for (uint32_t y = 0; y < cell; ++y)
+                    for (uint32_t x = 0; x < cell; ++x)
                     {
-                        int sx = std::clamp(int(x)-1, 0, int(Intervals)), sy = std::clamp(int(y)-1, 0, int(Intervals));
-                        const int excess = std::max(0, sx + sy - int(Intervals));
+                        int sx = std::clamp(int(x)-1, 0, int(intervals)), sy = std::clamp(int(y)-1, 0, int(intervals));
+                        const int excess = std::max(0, sx + sy - int(intervals));
                         sx -= excess / 2;
                         sy -= excess - excess / 2;
-                        pixels[(oy+y)*side+ox+x] = grid[sy][sx];
+                        pixels[(oy+y)*side+ox+x] = grid[sy * (intervals + 1) + sx];
                     }
             }
             a.range = peak > 0 ? peak : 1.0f;
@@ -227,15 +230,50 @@ namespace Lightmap
         }
     }
 
-    std::future<std::shared_ptr<Data>> StartBake(Scene& scene, int raysPerTexel)
+    MemoryStats EstimateBakeMemory(Scene& scene, uint32_t cellSize)
     {
-        auto inputs = Gather(scene);
-        return std::async(std::launch::async, [in = std::move(inputs), samples = std::clamp(raysPerTexel, 1, 128)] {
+        MemoryStats stats{};
+        const uint32_t cell = std::clamp(cellSize, MinCell, MaxCell);
+        constexpr uint64_t kGpuBytesPerTriangle = 3ull * (sizeof(glm::vec3) + 2 * sizeof(glm::vec2) + sizeof(uint32_t));
+        for (auto [id, tag, transform, renderer] :
+            scene.m_Registry.view<Component::Tag, Component::Transform, Component::MeshRender>().each())
+        {
+            if (!tag.Static || !scene.IsActive(id) || renderer.ModelPath.empty()) continue;
+            auto model = My_map::GetModel(renderer.ModelPath);
+            if (!model) continue;
+            const auto world = transform.GetTransform();
+            if (std::abs(glm::determinant(glm::mat3(world))) < 1e-10f) continue;
+            for (size_t i = 0; i < model->meshes.size(); ++i)
+            {
+                const Mesh& mesh = model->meshes[i];
+                if (!mesh.Active || mesh.indices.size() < 3) continue;
+                const auto* mat = renderer.materials.empty() ? nullptr :
+                    renderer.materials[i < renderer.materials.size() ? i : 0].get();
+                if (mat && mat->GetShader() && (mat->GetShader()->GetReflection().Transparent ||
+                    mat->GetShader()->GetReflection().ShadingModel == DeferredShadingModel::Unlit)) continue;
+                const uint32_t tris = static_cast<uint32_t>(mesh.indices.size() / 3);
+                const uint64_t side = Side(tris, cell);
+                const uint64_t texels = side * side;
+                stats.atlasCount += 1;
+                stats.totalTexels += texels;
+                stats.cpuBytes += texels * 4ull;
+                stats.gpuTextureBytes += texels * 4ull;
+                stats.gpuGeometryBytes += static_cast<uint64_t>(tris) * kGpuBytesPerTriangle;
+            }
+        }
+        return stats;
+    }
+
+    std::future<std::shared_ptr<Data>> StartBake(Scene& scene, int raysPerTexel, uint32_t cellSize)
+    {
+        const uint32_t cell = std::clamp(cellSize, MinCell, MaxCell);
+        auto inputs = Gather(scene, cell);
+        return std::async(std::launch::async, [in = std::move(inputs), samples = std::clamp(raysPerTexel, 1, 128), cell] {
             BVHSceneData bvh;
             BuildSceneBVH(in.meshes, in.instances, {}, bvh);
             auto result = std::make_shared<Data>();
             for (size_t i = 0; i < in.instances.size(); ++i)
-                if (!result->atlases.emplace(in.surfaces[i].key, BakeAtlas(in, bvh, i, samples)).second)
+                if (!result->atlases.emplace(in.surfaces[i].key, BakeAtlas(in, bvh, i, samples, cell)).second)
                     throw std::runtime_error("Duplicate static submesh ID");
             return result;
         });

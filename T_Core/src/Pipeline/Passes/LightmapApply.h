@@ -41,13 +41,14 @@ class LightmapApply
         d.revision = mesh.GeometryRevision;
         if (a.triangles * size_t(3) != mesh.indices.size() || Lightmap::GeometryHash(mesh) != a.geometry)
             return;
-        const auto side = Lightmap::Side(a.triangles);
+        const uint32_t cell = a.cell >= Lightmap::MinCell ? a.cell : Lightmap::DefaultCell;
+        const auto side = Lightmap::Side(a.triangles, cell);
         std::vector<VertexData> vertices;
         vertices.reserve(mesh.indices.size());
         for (uint32_t i = 0; i < mesh.indices.size(); ++i)
         {
             const auto& v = mesh.vertices.at(mesh.indices[i]);
-            vertices.push_back({v.Position, Lightmap::CornerUV(i / 3, i % 3, side), v.TexCoords});
+            vertices.push_back({v.Position, Lightmap::CornerUV(i / 3, i % 3, side, cell), v.TexCoords});
         }
         std::vector<uint32_t> indices(vertices.size());
         std::iota(indices.begin(), indices.end(), 0u);
