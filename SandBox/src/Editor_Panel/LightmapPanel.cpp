@@ -369,11 +369,16 @@ void VulkanExampleLayer::DrawLightmapPanel()
         if (data)
         {
             ImGui::SameLine();
+            const bool surfelActive = m_GraphFrameData && m_GraphFrameData->SurfelGIActive;
+            ImGui::BeginDisabled(surfelActive);
             if (ImGui::Checkbox("Apply", &data->applied))
             {
                 if (!data->filePath.empty())
                     Lightmap::UpdateAppliedFlagInFile(data->filePath, data->applied);
             }
+            ImGui::EndDisabled();
+            if (surfelActive)
+                ImGui::TextDisabled("Disable Surfel GI to display baked lightmaps.");
 
             const auto saveLightmapTo = [&](const std::string& targetPath) {
                 std::string saveErr;

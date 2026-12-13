@@ -52,6 +52,7 @@ struct RGFrameData
 	static constexpr uint32_t MaxShadowSlots = 16;
 	// Shared across graph rebuilds and PT/raster switches. A null TLAS selects shadow maps.
 	Ref<PathTraceScene> HardwareScene;
+	bool SurfelGIActive = false;
 	Ref<RHIRayTracingScene> ShadowTLAS;
 	Ref<RHIBuffer> ShadowSampling;
 	uint32_t ShadowSequence = 0;

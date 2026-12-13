@@ -20,7 +20,7 @@
 // ---------------------------------------------------------------------------
 
 #include "Pipeline/Passes/PassCommon.h"
-#include "Pipeline/PathTracing/PathTraceScene.h"
+#include "Pipeline/PathTracing/PathTraceBaseColorCache.h"
 #include "Platform/RHI/RHIGpuTimer.h"
 #include "Platform/RHI/RHIRayTracing.h"
 
@@ -155,7 +155,7 @@ public:
 			stats.status = "scene not ready: " + m_PTScene->GetStatus();
 			return;
 		}
-		if (!PrepareBaseColors(context.GetCmd()))
+		if (!m_BaseColors.Prepare(context.GetCmd(), *m_PTScene))
 		{
 			stats.status = "base-color texture cache failed to build";
 			return;
@@ -246,43 +246,7 @@ public:
 	}
 
 private:
-	bool PrepareBaseColors(RHICommandBuffer& cmd)
-	{
-		if (m_BakedColorBuffer == m_PTScene->GetBaseColorBuffer()) return true;
-		const auto& sources = m_PTScene->GetBaseColorSources();
-		if (!sources.empty() && !m_ColorBakePipeline)
-		{
-			auto shader = RHIShader::CreateCompute("res/shaders/PathTraceBaseColor.shader");
-			if (!shader) return false;
-			m_ColorBakeDescriptors = RHIDescriptorSet::Create();
-			m_ColorBakeDescriptors->BindTexture(0, sources[0].texture, 0);
-			m_ColorBakeDescriptors->BindStorageBuffer(1, m_PTScene->GetBaseColorBuffer());
-			PipelineDesc desc;
-			desc.shader = shader;
-			desc.isCompute = true;
-			desc.pushConstantSize = sizeof(glm::uvec4);
-			desc.descriptorSets = { m_ColorBakeDescriptors };
-			m_ColorBakePipeline = RHIPipeline::Create(desc);
-			if (!m_ColorBakePipeline) return false;
-		}
-		for (const auto& source : sources)
-		{
-			m_ColorBakeDescriptors->Reset();
-			m_ColorBakeDescriptors->BindTexture(0, source.texture, 0);
-			m_ColorBakeDescriptors->BindStorageBuffer(1, m_PTScene->GetBaseColorBuffer());
-			m_ColorBakeDescriptors->Apply(0);
-			cmd.BindPipeline(m_ColorBakePipeline);
-			cmd.BindDescriptorSet(m_ColorBakeDescriptors, 0);
-			cmd.PushConstants(&source.layout, sizeof(source.layout));
-			cmd.Dispatch((source.layout.y + 7) / 8, (source.layout.z + 7) / 8, 1);
-		}
-		if (!sources.empty()) cmd.ResourceBarrier(BarrierFlags::StorageBuffer);
-		m_BakedColorBuffer = m_PTScene->GetBaseColorBuffer();
-		return true;
-	}
-	Ref<RHIBuffer> m_BakedColorBuffer;
-	Ref<RHIPipeline> m_ColorBakePipeline;
-	Ref<RHIDescriptorSet> m_ColorBakeDescriptors;
+	PathTraceBaseColorCache m_BaseColors;
 
 	static TextureUsage AccumUsage()
 	{

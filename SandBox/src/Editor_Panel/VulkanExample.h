@@ -12,6 +12,8 @@
 #include <Scene/LightmapBake.h>
 #include <chrono>
 
+class SurfelGIPass;
+
 class VulkanExampleLayer :public BasePanel {
 public:
 	VulkanExampleLayer(Ref<Scene>scene, std::string name = "Example");
@@ -91,6 +93,9 @@ private:
 	uint32_t m_GraphBuiltHeight = 0;
 	bool m_GraphDirty = true;
 	bool m_RayShadows = true;
+	bool m_SurfelGIEnabled = false;
+	int m_SurfelUpdates = 8192;
+	Ref<SurfelGIPass> m_SurfelGI;
 	bool m_DenoiseShadows = true;
 	uint64_t m_SceneRevision = 0;
 	uint64_t m_AttemptedSkyboxAsset = 0;

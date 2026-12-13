@@ -12,6 +12,7 @@
 #include <Pipeline/Passes/ShadowDenoisePass.h>
 #include <Pipeline/Passes/SkyboxPass.h>
 #include <Pipeline/Passes/PathTracingPass.h>
+#include <Pipeline/Passes/SurfelGIPass.h>
 #include <Platform/RHI/RHIGpuTimer.h>
 #include <Pipeline/RenderPassRegistry.h>
 #include <Platform/RHI/RHIImGuiRenderer.h>
@@ -25,7 +26,7 @@
 namespace
 {
     constexpr const char* PreviewLabels[] = {"Final color", "Scene color (before post)", "World normal + model",
-        "Base color + AO", "Metallic / roughness", "Velocity", "Emissive", "Depth", "SSAO", "GTAO"};
+        "Base color + AO", "Metallic / roughness", "Velocity", "Emissive", "Depth", "SSAO", "GTAO", "Surfel GI"};
     constexpr const char* PreviewFormats[] = {"RGBA8 UNORM", "R8 UNORM", "R16F", "RG16F", "RGBA16F", "RGBA32F"};
     constexpr Format PreviewFormatValues[] = {Format::RGBA8_UNORM, Format::R8_UNORM, Format::R16F,
         Format::RG16F, Format::RGBA16F, Format::RGBA32F};
@@ -599,9 +600,21 @@ void VulkanExampleLayer::OnImGuiRender()
 			ImGui::EndDisabled();
 			ImGui::EndDisabled();
 			ImGui::Text("Raster shadows: %s", m_GraphFrameData->ShadowTLAS ? "Ray Query" : "Shadow Maps");
+			const bool deferred = m_PassManager.IsPassEnabled("Gbuffer") && m_PassManager.IsPassEnabled("DeferredLight");
+			ImGui::BeginDisabled(!supported || !deferred || m_PassManager.IsPassEnabled("PathTrace"));
+			ImGui::Checkbox("Surfel GI", &m_SurfelGIEnabled);
+			ImGui::SetItemTooltip("Single-bounce indirect diffuse lighting for deferred opaque surfaces. Uses Ray Query independently of raster shadows.");
+			ImGui::EndDisabled();
+			if (m_SurfelGIEnabled)
+			{
+				ImGui::SliderInt("Surfel updates per frame", &m_SurfelUpdates, 512, 32768);
+				ImGui::TextDisabled("%s", m_GraphFrameData->SurfelGIActive
+					? "Surfel GI active. Baked lightmap application paused."
+					: "Surfel GI requires an active deferred view and a valid Vulkan ray scene.");
+			}
 			if (!supported)
 				ImGui::TextWrapped("%s", RHIRayTracingScene::GetUnsupportedReason().c_str());
-			else if (m_RayShadows && m_GraphFrameData->HardwareScene && m_GraphFrameData->HardwareScene->HasFailed())
+			else if ((m_RayShadows || m_SurfelGIEnabled) && m_GraphFrameData->HardwareScene && m_GraphFrameData->HardwareScene->HasFailed())
 				ImGui::TextWrapped("%s", m_GraphFrameData->HardwareScene->GetStatus().c_str());
 			m_PassManager.DrawControls(m_GraphFrameData->ShadowTLAS != nullptr);
 #if TS_DEFERRED_LIGHT_MODE == TS_DEFERRED_LIGHT_MODE_UE_TIERED
@@ -725,7 +738,11 @@ void VulkanExampleLayer::ExecuteRenderGraph()
 	// and pipeline layouts. Never submit a ray shader with a missing/stale TLAS.
 	auto& frame = *m_GraphFrameData;
 	Ref<RHIRayTracingScene> shadowTLAS;
-	if (m_RayShadows && RHIRayTracingScene::IsSupported())
+	const bool pathTracing = m_PassManager.IsPassEnabled("PathTrace");
+	const bool wantsSurfelGI = m_SurfelGIEnabled && !pathTracing &&
+		m_PassManager.IsPassEnabled("Gbuffer") && m_PassManager.IsPassEnabled("DeferredLight");
+	const bool rayQuery = RHIRayTracingScene::IsSupported();
+	if ((m_RayShadows || wantsSurfelGI) && rayQuery)
 	{
 		if (!frame.HardwareScene)
 			frame.HardwareScene = CreateRef<PathTraceScene>(PathTracing::Backend::RayQuery);
@@ -734,13 +751,33 @@ void VulkanExampleLayer::ExecuteRenderGraph()
 		scene.SetValidation(settings.validateDirtyFlags, static_cast<uint32_t>(std::max(settings.validationInterval, 1)));
 		scene.SetBLASRefit(settings.blasRefit, static_cast<uint32_t>(std::max(settings.maxBLASRefits, 1)),
 			std::max(settings.blasRefitCostRatio, 1.0f));
-		const bool hardwarePT = m_PassManager.IsPassEnabled("PathTrace") && !settings.forceSoftwareBVH;
-		scene.Update(*m_Context, !hardwarePT);
+		const bool hardwarePT = pathTracing && !settings.forceSoftwareBVH;
+		scene.Update(*m_Context, !hardwarePT && !wantsSurfelGI);
 		auto tlas = scene.GetRayTracingScene();
-		if (!scene.HasFailed() && tlas && tlas->IsValid())
+		if (m_RayShadows && !scene.HasFailed() && tlas && tlas->IsValid())
 			shadowTLAS = tlas;
 	}
-	const bool denoise = shadowTLAS && m_DenoiseShadows && !m_PassManager.IsPassEnabled("PathTrace");
+	bool surfelActive = false;
+	if (wantsSurfelGI && rayQuery && SurfelGIPass::HasScene(frame.HardwareScene))
+	{
+		if (!m_SurfelGI)
+			m_SurfelGI = CreateRef<SurfelGIPass>(m_GraphFrameData);
+		surfelActive = m_SurfelGI->Prepare();
+		if (surfelActive)
+		{
+			m_SurfelGI->SetUpdatesPerFrame(static_cast<uint32_t>(m_SurfelUpdates));
+			m_SurfelGI->SetSky(frame.IBLEnabled && currentcamera->skybox ? currentcamera->skybox->m_Cmp : nullptr,
+				frame.IBLIntensity * frame.IBLDiffuseWeight);
+		}
+	}
+	if (frame.SurfelGIActive != surfelActive)
+	{
+		frame.SurfelGIActive = surfelActive;
+		if (m_SurfelGI)
+			m_SurfelGI->Reset();
+		m_GraphDirty = true;
+	}
+	const bool denoise = shadowTLAS && m_DenoiseShadows && !pathTracing;
 	if (frame.ShadowTLAS != shadowTLAS || frame.DenoiseShadows() != denoise)
 	{
 		frame.ShadowSampling = denoise
@@ -1082,6 +1119,11 @@ void VulkanExampleLayer::BuildRenderGraph(uint32_t width, uint32_t height)
 			m_RenderGraph.AddPass(CreateRef<SkyboxPass>(m_GraphFrameData), "Base");
 			skyInserted = true;
 		}
+		if (name == "DeferredLight" && m_GraphFrameData->SurfelGIActive)
+		{
+			m_SurfelGI->SetViewportSize(width, height);
+			m_RenderGraph.AddPass(m_SurfelGI, "Base");
+		}
 		m_RenderGraph.AddPass(pass, m_PassManager.GetPassCategory(name));
 		if (name == "DeferredLight")
 		{
@@ -1124,7 +1166,7 @@ void VulkanExampleLayer::BuildRenderGraph(uint32_t width, uint32_t height)
     const char* previewSources[] = {"", pathTracing ? "PathTrace.SceneColor" : "Skybox.SceneColor",
         "Gbuffer.Normal", "Gbuffer.SceneColor", "Gbuffer.MetallicRoughness",
         deferred ? "ForwardOpaque.Velocity" : "Geometry.Velocity", "Gbuffer.Emissive",
-        deferred ? "ForwardOpaque.Depth" : "Geometry.Depth", "SSAO.AO", "GTAO.AO"};
+        deferred ? "ForwardOpaque.Depth" : "Geometry.Depth", "SSAO.AO", "GTAO.AO", "SurfelGI.Irradiance"};
     m_ViewportRequestedSource = previewSources[m_ViewportOutput];
     {
         RenderGraph::Scope viewportScope(m_RenderGraph, "Viewport", false);

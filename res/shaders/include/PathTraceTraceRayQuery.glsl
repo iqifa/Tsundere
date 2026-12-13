@@ -11,6 +11,10 @@
 #define BVH_NO_NODE_BUFFERS
 #include "PathTraceCommon.glsl"
 
+#ifndef PT_RAY_INSTANCE_MASK
+#define PT_RAY_INSTANCE_MASK 0xFFu
+#endif
+
 #define PT_BINDING_TLAS 13
 layout(binding = PT_BINDING_TLAS) uniform accelerationStructureEXT u_TLAS;
 
@@ -27,7 +31,7 @@ bool PT_IntersectScene(PTRay ray, out PTHit hit)
     hit.bary = vec2(0.0);
 
     rayQueryEXT q;
-    rayQueryInitializeEXT(q, u_TLAS, gl_RayFlagsOpaqueEXT, 0xFFu,
+    rayQueryInitializeEXT(q, u_TLAS, gl_RayFlagsOpaqueEXT, PT_RAY_INSTANCE_MASK,
                           ray.origin, ray.tMin, ray.direction, ray.tMax);
     while (rayQueryProceedEXT(q))
     {
@@ -50,7 +54,7 @@ bool PT_Occluded(PTRay ray)
     rayQueryEXT q;
     rayQueryInitializeEXT(q, u_TLAS,
         gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT,
-        0xFFu, ray.origin, ray.tMin, ray.direction, ray.tMax);
+        PT_RAY_INSTANCE_MASK, ray.origin, ray.tMin, ray.direction, ray.tMax);
     while (rayQueryProceedEXT(q))
     {
     }

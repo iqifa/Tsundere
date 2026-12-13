@@ -142,12 +142,25 @@ vec3 PBRFresnelRoughness(vec3 F0, float cosTheta, float roughness)
     return F0 + (max(vec3(1.0 - roughness), F0) - F0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
 }
 
+#if defined(TS_VULKAN) && defined(TS_DEFERRED_SURFEL_GI)
+layout(binding = 26) uniform sampler2D u_SurfelIrradiance;
+#endif
+
+vec4 DeferredSurfelIrradiance(ivec2 pixel, bool enabled)
+{
+#if defined(TS_VULKAN) && defined(TS_DEFERRED_SURFEL_GI)
+    if (enabled)
+        return texelFetch(u_SurfelIrradiance, pixel, 0);
+#endif
+    return vec4(0);
+}
+
 // Multiscatter Split-Sum IBL (Fdez-Aguera 2019): diffuse irradiance + GGX prefiltered specular
 // + VNDF BRDF LUT with multiple-scattering energy compensation (reusing LUT .rg with zero extra taps).
 // iblParams: x = intensity (>0 enables), y = maxPrefilterLod, z = diffuseWeight, w = specularWeight.
 vec3 EvaluateIBL(Surface s, float roughness,
                  samplerCube prefilteredMap, samplerCube irradianceMap, sampler2D brdfLUT,
-                 vec4 iblParams, vec3 aoFactor, float combinedAO)
+                 vec4 iblParams, vec3 aoFactor, float combinedAO, vec4 surfel)
 {
     float NdotV = max(dot(s.N, s.V), 0.001);
     float r = clamp(roughness, 0.0, 1.0);
@@ -170,6 +183,8 @@ vec3 EvaluateIBL(Surface s, float roughness,
     float specAO = clamp(pow(NdotV + combinedAO, exp2(-16.0 * r - 1.0)) - 1.0 + combinedAO, 0.0, 1.0);
     vec3 specular = (prefiltered * FssEss + irradiance * FmsEms) * iblParams.w * specAO;
 
+    if (surfel.a > 0.0)
+        return mix(diffuse * iblParams.x, kD * surfel.rgb, surfel.a) + specular * iblParams.x;
     return (diffuse + specular) * iblParams.x;
 }
 
