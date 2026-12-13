@@ -1,5 +1,7 @@
 # Surfel GI 的 Deferred Sponza 验证
 
+算法原理、公式与算例见 [Surfel GI 实现与改动原理](SurfelGI-Implementation.md)。
+
 ## 测试条件
 
 AMD Radeon RX 7800 XT，Vulkan Debug，1600 × 900。Sponza OBJ 以 0.01 缩放导入，共 393 个子网格、262,267 个三角形、24 个带漫反射贴图的材质。测试用 G-buffer 材质渲染不透明几何，灯光为一盏方向光和两盏点光。测试关闭 Ray Query Shadows、IBL、TAA 和 Lightmap，保留每帧 8,192 个 surfel 更新上限。
