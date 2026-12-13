@@ -14,7 +14,7 @@ public:
 	void SetSky(Ref<RHITextureCube> sky, float intensity)
 	{
 		if (m_Sky != sky || m_SkyIntensity != intensity)
-			Reset();
+			m_Relight = true;
 		m_Sky = std::move(sky);
 		m_SkyIntensity = intensity;
 	}
@@ -104,15 +104,23 @@ public:
 			return;
 		auto& cmd = context.GetCmd();
 		const bool hasMaterials = m_BaseColors.Prepare(cmd, *scene);
-		if (m_LastScene != scene.get() || m_LastLightingRevision != scene->GetLightingRevision())
+		if (m_LastScene != scene.get() || m_LastGeometryRevision != scene->GetGeometryRevision())
 			Reset();
+		if (m_Relight || m_LastLightingRevision != scene->GetLightingRevision())
+		{
+			++m_LightingEpoch;
+			m_RelightFrame = m_FrameNumber + 1;
+			m_Relight = false;
+		}
 		m_LastScene = scene.get();
+		m_LastGeometryRevision = scene->GetGeometryRevision();
 		m_LastLightingRevision = scene->GetLightingRevision();
 
 		FrameData ubo{};
 		ubo.invViewProj = glm::inverse(m_FrameData->Camera.JitteredViewProj);
 		ubo.config = {scene->GetLightCount(), Capacity, m_Width, m_Height};
 		ubo.frame = {++m_FrameNumber, m_UpdateOffset, m_Reset ? 1u : 0u, m_Updates};
+		ubo.relight = {m_LightingEpoch, m_RelightFrame, 0u, 0u};
 		ubo.environment = {0.0f, 0.0f, 0.0f, m_Sky ? m_SkyIntensity : 0.0f};
 		m_FrameUBO->Upload(&ubo, sizeof(ubo));
 
@@ -171,8 +179,9 @@ private:
 		glm::uvec4 frame;
 		glm::uvec4 config;
 		glm::vec4 environment;
+		glm::uvec4 relight;
 	};
-	static_assert(sizeof(FrameData) == 112, "Must match SurfelGI.shader");
+	static_assert(sizeof(FrameData) == 128, "Must match SurfelGI.shader");
 	static constexpr uint32_t Capacity = 32768;
 	static constexpr uint32_t CacheBytes = Capacity * 64;
 	static constexpr uint32_t CandidateBytes = Capacity * sizeof(uint32_t);
@@ -185,8 +194,9 @@ private:
 	PathTraceBaseColorCache m_BaseColors;
 	RGTextureHandle m_Normal, m_Depth, m_Output;
 	const PathTraceScene* m_LastScene = nullptr;
-	uint64_t m_LastLightingRevision = 0;
+	uint64_t m_LastGeometryRevision = 0, m_LastLightingRevision = 0;
 	uint32_t m_Width = 1, m_Height = 1, m_FrameNumber = 0, m_UpdateOffset = 0, m_Updates = 8192;
+	uint32_t m_LightingEpoch = 0, m_RelightFrame = 0;
 	float m_SkyIntensity = 0.0f;
-	bool m_Reset = true, m_InitializationAttempted = false;
+	bool m_Reset = true, m_Relight = false, m_InitializationAttempted = false;
 };
