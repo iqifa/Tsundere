@@ -1,6 +1,6 @@
 # Surfel GI 的 Deferred Sponza 验证
 
-算法原理、公式与算例见 [Surfel GI 实现与改动原理](SurfelGI-Implementation.md)。
+本文记载的是固定分层缓存原型的数据。后续按 2021 GIBS 重做后的算法见 [GIBS 单次漫反射实现](SurfelGI-Implementation.md)。
 
 ## 测试条件
 

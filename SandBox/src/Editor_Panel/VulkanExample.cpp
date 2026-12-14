@@ -607,7 +607,7 @@ void VulkanExampleLayer::OnImGuiRender()
 			ImGui::EndDisabled();
 			if (m_SurfelGIEnabled)
 			{
-				ImGui::SliderInt("Surfel updates per frame", &m_SurfelUpdates, 512, 32768);
+				ImGui::SliderInt("Surfel rays per frame", &m_SurfelRayBudget, 2048, 131072);
 				ImGui::TextDisabled("%s", m_GraphFrameData->SurfelGIActive
 					? "Surfel GI active. Baked lightmap application paused."
 					: "Surfel GI requires an active deferred view and a valid Vulkan ray scene.");
@@ -765,7 +765,7 @@ void VulkanExampleLayer::ExecuteRenderGraph()
 		surfelActive = m_SurfelGI->Prepare();
 		if (surfelActive)
 		{
-			m_SurfelGI->SetUpdatesPerFrame(static_cast<uint32_t>(m_SurfelUpdates));
+			m_SurfelGI->SetRayBudget(static_cast<uint32_t>(m_SurfelRayBudget));
 			m_SurfelGI->SetSky(frame.IBLEnabled && currentcamera->skybox ? currentcamera->skybox->m_Cmp : nullptr,
 				frame.IBLIntensity * frame.IBLDiffuseWeight);
 		}

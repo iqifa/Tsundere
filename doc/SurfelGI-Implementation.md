@@ -1,125 +1,79 @@
-# Vulkan Deferred Surfel GI 实现与改动原理
+# Vulkan Deferred 的 GIBS 单次漫反射实现
 
-Surfel 是一个位于世界空间表面上的带法线采样点。Tsundere 用它跨像素、跨帧复用漫反射间接光。第一阶段接通了 Vulkan Deferred 的单次反弹、跨帧缓存和 Lightmap 互斥。第二阶段用 Sponza 测出薄墙串光和改灯时的短暂变暗，随后细分了缓存的表面层，并调整了光照历史的更新方式。以下公式对应当前分支中的实现。
+实现以 EA SEED / Frostbite 的 SIGGRAPH 2021 GIBS 讲义为基准，保留 Tsundere 的 Vulkan Ray Query、Deferred 合成和开关入口。重做的部分包括基于覆盖的 surfel 生成、多尺度索引、方向深度可见性、多尺度均值积分和自适应射线预算。这里采用单次漫反射，命中点向灯光采样后结束路径。多次反弹的缓存回读、探针、射线引导与分桶，以及动态物体上的局部空间附着，属于讲义中的其他机制。 [2021 课程与原始讲义](https://www.realtimerendering.com/advances/s2021/index.html#global-illumination-based-on-surfels)
 
-## 渲染入口和数据流
+旧版的固定距离表面层、单槽轮换和光照版本替换是早期原型的做法。原型的公式和数据可在对应提交中查阅。 [早期原型说明](https://github.com/iqifa/Tsundere/blob/ff4a019575c4bf87de0cc0aca21fdbcd6116c778/doc/SurfelGI-Implementation.md) · [同期 Sponza 数据](SurfelGI-Sponza-Validation.md)
 
-`G-buffer → 放置 surfel → Ray Query 估算入射光 → 重建逐像素 GI → DeferredLight`
+## 1. 用已覆盖的程度决定在哪里生成
 
-Surfel GI 默认关闭。启用时，渲染图在 G-buffer 之后、Deferred 基础光照之前插入 `SurfelGI`。它复用 Vulkan Ray Query 场景的 TLAS、几何、材质和光源。GI 本身就会触发完整场景更新，所以即使关闭编辑器里的 `Ray Query Shadows`，反弹点仍能查询到光源的遮挡。反弹射线遍历 TLAS，屏幕外几何也能提供反弹光。输出 `SurfelGI.Irradiance` 是一张线性 HDR RGBA16F 纹理，RGB 存归一化辐照度，A 存重建置信度。 [帧调度](../SandBox/src/Editor_Panel/VulkanExample.cpp#L737) · [RenderGraph 资源与调度](../T_Core/src/Pipeline/Passes/SurfelGIPass.h#L76)
+每帧从 G-buffer 的设备深度还原世界位置，法线也来自 G-buffer。对每个 16×16 像素块，向已有 surfel 收集几何覆盖权重，在 GPU 上归约找出覆盖最低的像素。只有低于随机门槛的候选才能生成。生成概率还取决于像素投影到世界表面后的面积，让像素块大致按表面面积争用固定池中的空槽。着色时记录哪些 surfel 最近贡献过光照，长时间用不到的槽可回收。过去已经覆盖的区域不会仅因为镜头移动就重新均匀撒点。 [讲义的覆盖缺口生成](https://advances.realtimerendering.com/s2021/SIGGRAPH%20Advances%202021%20-%20Surfel%20GI.pdf#page=17) · [Tsundere 的 FindGap 和 SpawnSurfel](../res/shaders/SurfelGI.shader)
 
-G-buffer 提供设备深度 $d$ 和世界空间法线。设像素中心的归一化坐标为 $(u,v)$，使用本帧绘制 G-buffer 的带抖动视图投影矩阵 $VP_j$ 还原世界坐标。背景、法线无效或材质为 Unlit 的像素会跳过。
+透视相机下，设 $z_v$ 为正的视图深度、$H$ 为视口高度、$P_{yy}$ 为投影矩阵纵向缩放。世界单位每像素约为 $q=2z_v/(H|P_{yy}|)$，生成半径为 $r=\operatorname{clamp}(12q,r_{\min},r_{\max})$。正交相机用 $q=2/(H|P_{yy}|)$。对一个面朝相机的点，若横向深度翻倍，同样像素半径对应的世界半径也近似翻倍。这样可以用较少的远处 surfel 覆盖较大表面。 [讲义的屏幕尺度](https://advances.realtimerendering.com/s2021/SIGGRAPH%20Advances%202021%20-%20Surfel%20GI.pdf#page=23)
 
-$$
-q = (VP_j)^{-1}(2u-1,\;2v-1,\;d,\;1)^{\mathsf{T}},
-\qquad p = q_{xyz}/\max(q_w,10^{-6}).
-$$
+## 2. 用多尺度网格找覆盖该点的 surfel
 
-使用同一份带抖动矩阵，可以让 surfel 放置和当前帧实际写入的深度对齐。缓存按 $p$ 的世界坐标索引，镜头移动后仍可查询先前已经建立的表面样本。 [像素读取](../res/shaders/SurfelGI.shader#L81) · [世界坐标重建](../res/shaders/include/ScreenSpaceCommon.glsl#L33)
+实现用固定的 surfel 池持有位置、半径、法线和照明。每帧按当前有效 surfel 重建索引。网格有五档，格宽为 $h_l=0.08\cdot2^l$。根据半径选取满足 $h_l\ge2.01r$ 的最细档。同一个 surfel 登记到其包围球 AABB 涉及的所有格，每轴最多跨两格，所以最多登记八次。格子通过哈希定位链表，链表可持有多个 surfel。读取核对尺度和整数格坐标，并以实际半径和法线过滤包围球产生的多余候选。
 
-## 1. 世界空间怎么划分
+例如 $r=0.06$ 时，最细可用档为 $h_1=0.16$。若中心 $x=0.14$，包围区间 $[0.08,0.20]$ 同时涉及 X 格 0 和 1。格线两边的接收点都能查询到同一个 surfel。格线因此无需充当光照的切割边界。这里采用世界空间锚定的倍增哈希网格和保守包围球登记，格尺度和遍历上限是 Tsundere 的参数。 [讲义的邻格登记与非均匀网格](https://advances.realtimerendering.com/s2021/SIGGRAPH%20Advances%202021%20-%20Surfel%20GI.pdf#page=33) · [Tsundere 的 InsertSurfel 和 Gather](../res/shaders/SurfelGI.shader)
 
-**第一阶段**使用边长 $h=0.35$ 世界单位的均匀立方格，格坐标为 $\lfloor p/h\rfloor$，逐分量取整。法线方向再按主轴和正负号分成六档。若 $a$ 是绝对值最大的法线分量对应的轴，方向档为 $b=2a+\mathbf{1}_{n_a<0}$。空间索引使着色时只需找附近格子，也让不同朝向的表面拥有不同的缓存键。
+## 3. 用实际命中距离判断重建可见性
 
-**第二阶段**保留另外两轴上的粗格，在法线主轴上改用厚度 $s=h/20=0.0175$ 的薄层。间距很小、法线相近的表面可以共享切向格，同时各自保有样本。划层时先把局部表面平面沿主轴投影到切向格的中心。这样同一斜面在一个切向格内取不同像素，仍能得到一致的层号。
+每个 surfel 的正反半球各有一张 4×4 径向深度图，以局部方向查找。每个方向格存归一化命中距离 $d/r$ 的一、二阶矩，初始化为直径距离 $2r$。追踪时截断到直径，再将深度及其平方以指数平均更新。除产生辐照度的余弦射线外，预算中还分给径向深度射线一部分，用于补充背半球和掠射方向的数据。
 
-设 $g=\lfloor p/h\rfloor$。令 $\delta$ 指向格中心在两个切向轴上的坐标，主轴分量取零。把表面点移到格中心的切向坐标，再沿主轴移动 $t$，让新点满足平面方程 $n\cdot(\delta+t\,e_a)=0$，其中 $e_a$ 为主轴单位向量。得到主轴坐标 $q_a$ 和层号 $\ell$。
+重建时，对从 surfel 出发指向接收像素的方向双线性取样。设方向矩为 $\mu,m_2$，查询距离为 $D$，权重的可见性项为
 
 $$
-\begin{aligned}
-\delta_i &= (g_i+\tfrac12)h-p_i \quad(i\ne a), &\delta_a &= 0,\\
-q_a &= p_a-\frac{n\cdot\delta}{n_a}, &
-\ell &= \left\lfloor\frac{q_a}{s}\right\rfloor.
-\end{aligned}
+\sigma^2=\max(m_2-\mu^2,10^{-4}),\qquad
+b=\max(D/r-\mu,0),\qquad
+V=\left(\frac{\sigma^2}{\sigma^2+b^2}\right)^3.
 $$
 
-用 $\ell$ 替换 $g_a$ 得到最终格坐标，和方向档 $b$ 一起哈希。设缓存容量 $C=32{,}768$，用 `hash & (C - 1)` 定位对应的 GPU 槽。读取时还会核对存储的格坐标和样本年龄，重建时再按法线和距离筛选。固定容量约束内存，也意味着不同格可能争用同一个槽。缓存本体为 $32{,}768\times64$ 字节，即 2 MiB。 [方向分档、平面投影与哈希](../res/shaders/SurfelGI.shader#L47) · [缓存容量](../T_Core/src/Pipeline/Passes/SurfelGIPass.h#L185)
+例如方向格的平均阻挡深度是 $0.40r$、方差是 $0.01$，而接收点在 $0.80r$ 处，Chebyshev 权重的底数为 $0.01/(0.01+0.16)\approx0.059$。三次方后约为 $0.0002$，被遮挡的贡献显著降低。合成时继续乘上方向一致性、表面贴合和半径权重。$V$ 是深度矩给出的可见性估计，方向图分辨率、观测数量和样本分布会影响结果。 [讲义的径向深度、Chebyshev 与分辨率](https://advances.realtimerendering.com/s2021/SIGGRAPH%20Advances%202021%20-%20Surfel%20GI.pdf#page=47) · [Chebyshev 深度测试](https://advances.realtimerendering.com/s2021/SIGGRAPH%20Advances%202021%20-%20Surfel%20GI.pdf#page=55)
 
-**算例。** 取两块法线均为 $+Z$ 的平行表面，分别位于 $z=0$ 和 $z=0.02$，选取同一切向格里的点。旧方案的 Z 格号都是 $\lfloor z/0.35\rfloor=0$。新方案的层号分别是 $\lfloor0/0.0175\rfloor=0$ 和 $\lfloor0.02/0.0175\rfloor=1$。对于法线 $n=(0.6,0,0.8)$ 的斜面，若点的 $(x,z)=(0.10,0.20)$，所在格的切向中心 $x=0.175$，投影后的 $z$ 为 $0.20-0.6(0.175-0.10)/0.8=0.14375$。同一斜面上的 $(0.16,0.155)$ 投影后也得到 $0.14375$，两点同属第 8 层。
+## 4. 单次漫反射与时序估计
 
-## 2. 样本如何放置与分批更新
+余弦半球采样的概率密度为 $p(\omega)=(n\cdot\omega)_+/\pi$。所以估计 $E/\pi$ 时，余弦项与 PDF 抵消，得到 $\frac1N\sum_i L_i$，其中 $N$ 只统计辐照度射线。每次命中计算自发光，加上采样灯光在该命中点的可见漫反射。若有 $M$ 盏灯，等概率采一盏时将贡献乘以 $M$。方向深度专用射线只更新遮挡矩。接收材质在 Deferred 合成时再乘自身的漫反射系数。 [Tsundere 的 TraceBounce 与 Deferred 合成](../res/shaders/SurfelGI.shader) · [Deferred 光照](../res/shaders/include/DeferredShading.glsl#L161)
 
-放置阶段把屏幕分成 4×4 像素块。每块每帧挑一个像素，偏移由块坐标的哈希和帧号决定，16 帧循环遍历块内的 16 个偏移。投到同一缓存槽的候选通过 `atomicMin` 保留最小的线性像素编号。匹配原有表面的候选继续积累样本。不同表面争用一个槽时，最近 12 帧内见过的旧样本优先保留。超过 240 帧未见的样本退出重建。
-
-每帧在槽数组上选择一个可以回绕的窗口。设 $C$ 为容量、$U$ 为当帧更新预算，$o_t$ 为当前窗口起点。窗口内有有效候选且允许写入的槽才会追踪。
+时间积分采用 Multi-Scale Mean Estimator。短期均值 $m$ 和方差 $v$ 提供当前分布，长期均值 $L$ 给出显示用的辐照度。样本批均值为 $x$ 时，基础更新为
 
 $$
-\operatorname{slot}_t(i)=(o_t+i)\bmod C,\quad 0\le i<U,
-\qquad o_{t+1}=(o_t+U)\bmod C.
+\delta=x-m,\qquad
+m'=m+0.08\delta,\qquad
+v'=\operatorname{lerp}(v,\delta(x-m'),0.04),\qquad
+L'=\operatorname{lerp}(L,x,\alpha).
 $$
 
-默认 $U=8192$，四帧扫过全部槽。每次实际更新发出 4 条半球射线，每条在命中后最多再发 1 条到采样灯光的可见性射线。因此默认每帧最多 32,768 条半球射线，以及最多同量的可见性射线。候选不足、射线未命中或灯光采样被拒绝时，实际数量会更少。 [放置、分批更新与回收](../res/shaders/SurfelGI.shader#L129) · [每帧预算与 Dispatch](../T_Core/src/Pipeline/Passes/SurfelGIPass.h#L12)
+$\alpha$ 由短期与长期统计的标准差归一化差异和噪声决定。持续接近的两个均值只需缓慢更新，持续分离会加快追赶。Tsundere 对编辑器已经通知的光照改变增加了一个短期加速窗口。窗口持续 12 帧，活跃 surfel 提高射线请求数，短期均值和长期均值的混合因子至少为 0.45，暂时跳过亮样本裁剪。表面覆盖和旧均值可以继续为更新间隙提供数据。几何版本改变时，缓存重新建立。 [Ray Tracing Gems 第 25 章的估计器](https://colinbarrebrisebois.com/wp-content/uploads/2022/06/2019-ray-tracing-gems-chapter-25-barre-brisebois-et-al.pdf#page=26) · [Tsundere 的估计器](../res/shaders/include/SurfelMean.glsl) · [灯光编辑检测](../T_Core/src/Pipeline/Passes/SurfelGIPass.h)
 
-## 3. 单次漫反射怎么计算
+## 5. 自适应射线预算与上屏
 
-在位置 $x$、法线 $n$ 的 surfel 上，入射辐照度为 $E(x)$。实现使用余弦加权的半球采样，方向 $\omega$ 的概率密度为 $p(\omega)=(n\cdot\omega)_+/\pi$，其中 $(z)_+=\max(z,0)$。实际采样时取两个独立均匀随机数 $\xi_1,\xi_2\in[0,1)$，令 $r=\sqrt{\xi_1}$、$\phi=2\pi\xi_2$，在法线的正交切向基 $(t,b)$ 上构造 $\omega=t\,r\cos\phi+b\,r\sin\phi+n\sqrt{1-\xi_1}$。余弦项和概率密度抵消，4 条射线得到的入射辐亮度均值就是对 $E/\pi$ 的估计。
-
-$$
-\begin{aligned}
-E(x) &= \int_{\Omega^+} L_i(x,\omega)\,(n\cdot\omega)_+\,d\omega,\\
-\widehat{E(x)/\pi}
- &= \frac{1}{4}\sum_{k=1}^{4}
-     \frac{L_i(x,\omega_k)(n\cdot\omega_k)_+}{\pi\,p(\omega_k)}
-  = \frac{1}{4}\sum_{k=1}^{4}L_i(x,\omega_k).
-\end{aligned}
-$$
-
-若射线命中表面 $y$，先取命中正面的自发光，再从场景的 $M$ 盏灯中等概率选一盏。采样方向位于命中点的几何法线一侧，且到灯的射线无遮挡时，加上该灯在 $y$ 产生的漫反射光。系数 $M$ 抵消了只采到该灯的概率 $1/M$。射线未命中时，使用已启用的线性天空辐亮度，未启用时取零。
+新 surfel、方差较大和最近贡献过像素的 surfel 请求更多射线。长期未用的 surfel 低频更新。先求所有请求之和 $Q$，再依据全局预算 $B$ 缩放每个请求的前缀区间。若 surfel 请求 $q_i$ 条、独占前缀为 $P_i$，当 $Q>B$ 时实际分配为
 
 $$
-\widehat L_i(x,\omega)=
-L_e(y)+V(y,j)\,M\,L_j(y)\,(n_y\cdot\omega_j)_+
-\frac{\rho_y(1-m_y)}{\pi}.
+n_i=\left\lfloor B(P_i+q_i)/Q\right\rfloor-
+    \left\lfloor BP_i/Q\right\rfloor.
 $$
 
-$L_e$ 是命中面的自发光，$V$ 是灯光可见性，$n_y$ 是命中面的着色法线，$\omega_j$ 指向灯光采样点，$\rho_y$ 是材质底色乘以贴图颜色，$m_y$ 是金属度。$L_j$ 是 `PBRSampleLight` 返回的光源采样量，已经包含适用的距离衰减或面光源采样权重。在 $y$ 计算完局部受光后结束路径，因此这里得到的是一次漫反射反弹。
+例如请求数为 $12,2,2$，预算为 8，分配为 $6,1,1$。前缀区间相接，分配总数为预算。默认全局预算为每帧 32,768 条，覆盖照明和径向深度射线。命中点到灯的可见性射线还会另外产生，至多每条照明射线产生一条。 [讲义的两阶段射线分配](https://advances.realtimerendering.com/s2021/SIGGRAPH%20Advances%202021%20-%20Surfel%20GI.pdf#page=78)
 
-**算例。** 某 surfel 的 4 条射线分别读到红通道 $0.8$、$0.4$、$0$、$0$，该批的 $E/\pi$ 红通道是 $0.30$。若接收面的有效漫反射系数为 $0.8$，在置信度为 1 时，输出红通道为 $0.24$。缓存已经存了 $E/\pi$，接收面只需乘漫反射系数。 [余弦采样](../res/shaders/include/PathTraceCommon.glsl#L155) · [反弹估算](../res/shaders/SurfelGI.shader#L92) · [光源采样](../res/shaders/include/PBR.glsl#L134)
+RenderGraph 执行清理、索引重建、覆盖归约、生成、预算计算、追踪和重建。光照结果和置信度输出到 `SurfelGI.Irradiance`。Deferred 以置信度在环境漫反射和 surfel 漫反射之间插值，镜面 IBL 单独求值。Surfel GI 默认关闭，启用时暂停叠加 Lightmap。关闭光追阴影仍能通过 GI 自身的场景更新取得 TLAS。 [Pass 调度](../T_Core/src/Pipeline/Passes/SurfelGIPass.h) · [编辑器与场景调度](../SandBox/src/Editor_Panel/VulkanExample.cpp)
 
-## 4. 如何重建逐像素光照并抑制漏光
+## 6. Sponza 对照验证
 
-每个有效像素会在两个切向轴上各查相邻 2 格，并在每个切向格中查相邻 2 个投影层，合计最多 8 次槽查询。对候选样本 $i$，设其位置为 $p_i$、法线为 $n_i$，目标像素与它的位移为 $\Delta_i=p-p_i$。用位移在两边法线上的投影最大值衡量平面间距 $\eta_i$。设 $S_{a,b}(x)=\operatorname{smoothstep}(a,b,x)$。
+使用 RX 7800 XT、Vulkan Debug 和 1600×900 视口，复用上一版的贴图、光源、镜头路径、2 cm 隔墙和 GPU 计时区间。采样覆盖 G-buffer、Deferred 基础光照、clustered local lighting 和 ForwardOpaque，开启时计入 SurfelGI。GI 开关各取 60 帧。 [既有测试条件与复现命令](SurfelGI-Sponza-Validation.md#测试条件)
 
-$$
-\begin{aligned}
-\eta_i &= \max\bigl(|\Delta_i\cdot n_i|,\ |\Delta_i\cdot n|\bigr),\\
-w_i &= S_{0.85,0.99}(n\cdot n_i)
-      \bigl[1-S_{0.3s,s}(\eta_i)\bigr]
-      \bigl[1-S_{0.1,1.6}(\|\Delta_i\|/h)\bigr],\\
-B(p) &= \frac{\sum_i w_i B_i}{\max(10^{-5},\sum_i w_i)},&
-A(p) &= \max_i (w_i c_i).
-\end{aligned}
-$$
+| 指标 | 固定分层原型 | GIBS 单次反弹 |
+| --- | ---: | ---: |
+| 薄墙暗侧／亮侧红光均值 | 0.0% | 0.0% |
+| 薄墙暗侧最低覆盖置信度 | 79.6% | 100.0% |
+| 镜头移动期间亮度误差中位数 | 6.1% | 2.0% |
+| 镜头移动期间亮度误差 P95 | 44.1% | 15.4% |
+| 镜头移动期间最低有效覆盖率 | 91.8% | 98.7% |
+| 灯光翻倍后进入稳态 ±10% 并持续 8 帧的首帧 | 第 4 帧 | 第 25 帧 |
+| GI 关闭，渲染图 GPU 中位数／P95 | 1.38／2.23 ms | 1.63／1.88 ms |
+| GI 开启，渲染图 GPU 中位数／P95 | 2.31／3.70 ms | 5.81／6.95 ms |
+| SurfelGI Pass GPU 中位数／P95 | 0.48／1.12 ms | 4.08／4.70 ms |
 
-这里 $B_i$ 是 surfel 缓存的 $E_i/\pi$，$c_i$ 是该 surfel 的几何覆盖置信度。三个权重分别限制法线差、离开平面的距离和空间距离。输出置信度取最可信候选的加权支持。没有有效权重时，$B$ 和 $A$ 均为零，Deferred 使用环境漫反射回退。
+关灯后第 12 帧的有效间接亮度为 0.000297，约为关灯前稳态的 0.08%。新路径提高了移动中共同可见表面的覆盖与稳定性，本轮耗时更高，改灯收敛也慢于旧原型的直接替换。镜头移动指标采用起始帧与移动帧共同可见的世界空间采样点。
 
-回到间距为 $0.02$ 的平行表面。旧方案在间距达到 $0.18h=0.063$ 时才将平面间距权重压到零，所以 $0.02$ 处这一项约为 **0.96**。新方案在 $\eta_i\ge s=0.0175$ 时该项为 **0**。分层先减少缓存写入时的串样，双向平面距离再排除重建时的跨层插值。Sponza 的 2 cm 隔墙试件中，暗侧平均红光从亮侧的 **46.2% 降至 0.0%**，暗侧最低置信度仍为 **79.6%**。该结果覆盖这个试件及其测点。 [重建代码](../res/shaders/SurfelGI.shader#L171) · [Sponza 验证结果](SurfelGI-Sponza-Validation.md#画质和收敛)
-
-合成用 $A$ 混合原有环境漫反射 $L_{\mathrm{fallback}}$ 与 surfel 漫反射。$k_d$ 是接收材质的有效漫反射系数，有 IBL 时带上原有的能量补偿。AO 权重包含在回退分量中，镜面 IBL 作为单独分量加回。高置信度时由 surfel 接管环境漫反射，避免两个漫反射来源重复累计天空光。
-
-$$
-L_{\mathrm{indirect}}
-=(1-A)L_{\mathrm{fallback}}+A\,k_d B+L_{\mathrm{IBL,specular}}.
-$$
-
-例如某通道 $A=0.75$、回退漫反射为 $0.10$、surfel 漫反射为 $0.48$，合成漫反射为 $0.385$。直接光和材质自发光在 Deferred 中按各自的项参与合成。视口启用 Surfel GI 时会暂停叠加烘焙 Lightmap，因为两者都贡献漫反射间接光。 [Deferred 合成](../res/shaders/DeferredLight.shader#L85) · [IBL 漫反射与镜面](../res/shaders/include/DeferredShading.glsl#L161) · [Lightmap 绘制条件](../T_Core/src/Pipeline/Passes/DeferredLight.h#L1191)
-
-## 5. 时间累积与改灯后的收敛
-
-一个 surfel 每次得到 4 条射线的新均值 $\bar B$。记上次用于累积的样本数为 $N_{\mathrm{prev}}$，旧辐照度缓存为 $B_{\mathrm{prev}}$。样本数封顶 64，所以封顶前相当于对已累积样本取平均，封顶后每批以 $4/64$ 的权重更新。
-
-$$
-\begin{aligned}
-N &= \min(N_{\mathrm{prev}}+4,\,64),\\
-B_{\mathrm{new}} &= (1-4/N)\,B_{\mathrm{prev}}+(4/N)\,\bar B,\\
-c_{\mathrm{new}} &= \min(1,\,c_{\mathrm{prev}}+4/16).
-\end{aligned}
-$$
-
-例如旧值为 $0.4$、已有 12 个样本，新 4 条平均为 $0.8$，更新后是 $0.75\times0.4+0.25\times0.8=0.5$。改灯触发新光照版本时，首次轮到更新的 surfel 令 $N_{\mathrm{prev}}=0$，于是第一批新结果以权重 1 替换旧光照，表面位置和覆盖置信度可继续使用。尚未轮到更新的槽可暂时提供旧光照，满 8 帧后，仍属于旧版本的样本退出重建。几何版本变化则清空缓存，因为旧位置和法线可能已经脱离表面。
-
-第一阶段在灯光改变时整表清空，既丢照明又丢覆盖。第二阶段把几何失效和重新照明分开。Sponza 全部灯光强度翻倍的测试中，首帧有效间接亮度从改灯前的 **15.6% 提高到 121.1%**，进入稳态 ±10% 的首帧从 **第 15 帧缩到第 4 帧**。关灯后第 12 帧读数为 0。 [版本检测](../T_Core/src/Pipeline/Passes/SurfelGIPass.h#L96) · [光照累积](../res/shaders/SurfelGI.shader#L155) · [收敛验证](SurfelGI-Sponza-Validation.md#画质和收敛)
-
-## 6. 实测取舍
-
-在 RX 7800 XT、1600×900 的 Deferred Sponza 测试中，开启 GI 后渲染图 GPU 中位耗时由 **1.38 ms** 增至 **2.31 ms**，SurfelGI Pass 的中位耗时为 **0.48 ms**。镜头移动时，共同可见探针的亮度相对误差中位数由 **6.4% 降到 6.1%**，P95 由 **34.1% 升到 44.1%**，最低有效覆盖率由 **94.0% 降到 91.8%**。更严格的表面筛选解决了该试件的串光，移动测试同时记录到了少部分探针仍有明显波动。 [测试条件、P95 和复现方式](SurfelGI-Sponza-Validation.md)
+小场景回归验证了屏幕外颜色反弹、关闭光追阴影、Lightmap 互斥、方向深度权重以及比例分配的射线配额。 [小场景 GPU 断言](../tests/VulkanSurfelGITests.cpp) · [Sponza 验收程序](../tests/VulkanSurfelGISponza.cpp)

@@ -94,7 +94,7 @@ private:
 	bool m_GraphDirty = true;
 	bool m_RayShadows = true;
 	bool m_SurfelGIEnabled = false;
-	int m_SurfelUpdates = 8192;
+	int m_SurfelRayBudget = 32768;
 	Ref<SurfelGIPass> m_SurfelGI;
 	bool m_DenoiseShadows = true;
 	uint64_t m_SceneRevision = 0;

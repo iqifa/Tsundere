@@ -14,7 +14,7 @@
 namespace
 {
     constexpr uint32_t Size = 96;
-    using Pixels = std::array<glm::vec4, 3>;
+    using Pixels = std::array<glm::vec4, 5>;
 
     void Check(bool condition, const char* message)
     {
@@ -167,6 +167,9 @@ namespace
         context.WaitIdle();
         const auto disabled = readback->GetPixels();
         Check(disabled[2].z > 0.9f, "Receiver missing in the G-buffer");
+        Check(disabled[3].x == 1.0f && disabled[3].y > 0.0f && disabled[3].y < 0.001f,
+              "GIBS directional depth failed to reject a point behind the blocker");
+        Check(disabled[4] == glm::vec4(6, 1, 1, 16), "GIBS proportional ray budget allocation failed");
         Check(disabled[0].r < 0.001f, "The receiver is lit with GI disabled");
 
         // Seed a green atlas so we can distinguish baked lighting from the red bounce.
