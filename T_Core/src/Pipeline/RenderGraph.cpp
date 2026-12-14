@@ -392,7 +392,8 @@ void RenderGraph::ExecutePass(RGPass& pass, RHICommandBuffer& commandBuffer)
     {
         if (read.access != RGAccess::ReadSRV && read.access != RGAccess::DepthRead)
             continue;
-        if (isAttachment(read.resource))
+        if (read.resource >= resources_.size() || resources_[read.resource].type != RGResourceType::Texture ||
+            isAttachment(read.resource))
             continue;
 
         RHITexture2D* texture = GetTexture({ read.resource, generation_ });

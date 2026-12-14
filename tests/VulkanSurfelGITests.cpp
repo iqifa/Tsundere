@@ -14,7 +14,11 @@
 namespace
 {
     constexpr uint32_t Size = 96;
-    using Pixels = std::array<glm::vec4, 5>;
+    constexpr uint32_t TestBudget = 8192;
+    constexpr std::array<const char*, 6> DiagnosticInputs = {
+        "SurfelGI.Work", "SurfelGI.Rays", "SurfelGI.Bins",
+        "SurfelGI.DepthMoments", "SurfelGI.Pool", "SurfelGI.Grid"};
+    using Pixels = std::array<glm::vec4, 8>;
 
     void Check(bool condition, const char* message)
     {
@@ -25,15 +29,18 @@ namespace
     class ReadbackPass final : public RenderGraphPass
     {
     public:
-        ReadbackPass()
+        explicit ReadbackPass(const Ref<SurfelGIPass>& owner) : m_Owner(owner)
         {
             m_Values = RHIBuffer::Create({sizeof(Pixels), BufferUsage::Storage, true, nullptr});
             m_Set = RHIDescriptorSet::Create();
             for (uint32_t binding = 0; binding < 3; ++binding)
                 m_Set->BindTexture(binding, nullptr, binding);
             m_Set->BindStorageBuffer(3, m_Values);
+            for (uint32_t index = 0; index < DiagnosticInputs.size(); ++index)
+                m_Set->BindStorageBuffer(4 + index, m_Values);
             PipelineDesc pipe;
             pipe.isCompute = true;
+            pipe.pushConstantSize = sizeof(glm::uvec4);
             pipe.shader = RHIShader::CreateCompute("tests/shaders/SurfelGIReadback.shader");
             pipe.descriptorSets = {m_Set};
             Check(!!pipe.shader, "Readback shader");
@@ -42,12 +49,15 @@ namespace
         }
 
         const char* GetName() const override { return "Readback"; }
+        void DiagnoseNextFrame() { m_Diagnose = true; }
 
         void Setup(RenderGraphBuilder& builder) override
         {
             m_Deferred = builder.ReadTexture("ForwardOpaque.SceneColor");
             m_Surfel = builder.ReadTexture("SurfelGI.Irradiance");
             m_Normal = builder.ReadTexture("Gbuffer.Normal");
+            for (size_t i = 0; i < DiagnosticInputs.size(); ++i)
+                m_Diagnostics[i] = builder.ReadBuffer(DiagnosticInputs[i]);
         }
 
         void Execute(RenderGraphContext& context) override
@@ -60,11 +70,22 @@ namespace
             m_Set->BindTexture(1, surfel ? surfel : deferred, 1);
             m_Set->BindTexture(2, context.GetTexture(m_Normal), 2);
             m_Set->BindStorageBuffer(3, m_Values);
+            const bool diagnose = m_Diagnose && surfel;
+            for (uint32_t i = 0; i < DiagnosticInputs.size(); ++i)
+            {
+                auto* buffer = diagnose && m_Diagnostics[i].id != InvalidResourceId ?
+                    context.GetBuffer(m_Diagnostics[i]) : nullptr;
+                Check(!diagnose || buffer, "Missing GI diagnostic buffer");
+                m_Set->BindStorageBuffer(4 + i, buffer ? Ref<RHIBuffer>(m_Owner, buffer) : m_Values);
+            }
             m_Set->Apply(0);
             auto& cmd = context.GetCmd();
             cmd.BindPipeline(m_Pipeline);
             cmd.BindDescriptorSet(m_Set, 0);
+            const glm::uvec4 diagnostic(diagnose ? TestBudget : 0, 0, 0, 0);
+            cmd.PushConstants(&diagnostic, sizeof(diagnostic));
             cmd.Dispatch(1);
+            m_Diagnose = false;
             cmd.ResourceBarrier(BarrierFlags::HostRead);
         }
 
@@ -78,10 +99,13 @@ namespace
         }
 
     private:
+        Ref<SurfelGIPass> m_Owner;
         Ref<RHIPipeline> m_Pipeline;
         Ref<RHIDescriptorSet> m_Set;
         Ref<RHIBuffer> m_Values;
         RGTextureHandle m_Deferred, m_Surfel, m_Normal;
+        std::array<RGBufferHandle, DiagnosticInputs.size()> m_Diagnostics{};
+        bool m_Diagnose = false;
     };
 
     Entity Quad(Scene& scene, const char* name, float extent, float z, float nz, glm::vec4 albedo)
@@ -132,9 +156,10 @@ namespace
         shared->IBLEnabled = false;
         auto gbuffer = CreateRef<GbufferPass>(scene, shared);
         auto surfel = CreateRef<SurfelGIPass>(shared);
+        surfel->SetRayBudget(TestBudget);
         auto deferred = CreateRef<DeferredLightPass>(scene, shared);
         auto forward = CreateRef<ForwardOpaquePass>(scene, shared);
-        auto readback = CreateRef<ReadbackPass>();
+        auto readback = CreateRef<ReadbackPass>(surfel);
         for (const auto& pass : std::array<Ref<RenderGraphPass>, 4>{gbuffer, surfel, deferred, forward})
             pass->SetViewportSize(Size, Size);
 
@@ -167,9 +192,11 @@ namespace
         context.WaitIdle();
         const auto disabled = readback->GetPixels();
         Check(disabled[2].z > 0.9f, "Receiver missing in the G-buffer");
-        Check(disabled[3].x == 1.0f && disabled[3].y > 0.0f && disabled[3].y < 0.001f,
-              "GIBS directional depth failed to reject a point behind the blocker");
-        Check(disabled[4] == glm::vec4(6, 1, 1, 16), "GIBS proportional ray budget allocation failed");
+        Check(disabled[3].x == 1.0f && std::abs(disabled[3].y - 1.0f / 17.0f) < 1e-5f && disabled[3].z == 0,
+              "Radial depth does not match the single-sided Chebyshev bound");
+        Check(disabled[4] == glm::vec4(6, 1, 1, 32) && disabled[5] == glm::vec4(24, 4, 4, 30001),
+              "GIBS proportional allocation failed upscaling, downscaling or exact rounding");
+        Check(disabled[6] == glm::vec4(1), "Grid failed a center, slice, face or oriented disk overlap case");
         Check(disabled[0].r < 0.001f, "The receiver is lit with GI disabled");
 
         // Seed a green atlas so we can distinguish baked lighting from the red bounce.
@@ -197,14 +224,32 @@ namespace
               "GI requires a complete ray scene independent of the shadow TLAS");
         Check(surfel->Prepare(), "Surfel GI pipeline");
         setup(true);
-        for (int i = 0; i < 32; ++i)
+        for (int i = 0; i < 31; ++i)
             render();
+        readback->DiagnoseNextFrame();
+        render();
         context.WaitIdle();
         const auto bounced = readback->GetPixels();
         Check(bounced[1].a > 0.5f, "Receiver lacks valid surfel coverage");
         Check(bounced[1].r > 0.15f && bounced[1].r > 10 * bounced[1].g, "Off-screen red bounce missing");
         Check(bounced[0].r > 0.1f && bounced[0].r > 10 * bounced[0].g, "Deferred did not apply red indirect light");
 
+        Check(bounced[7].x > 0 && bounced[7].x < TestBudget && bounced[7].y == TestBudget && bounced[7].w == 0,
+              "Live GPU grid membership or ray-bin permutation failed");
+        Check(bounced[7].z == 0, "Far hits or misses wrote to the directional depth map");
+
+        auto blocker = Quad(*scene, "Close depth witness", 0.24f, 0.14f, -1, glm::vec4(1));
+        blocker.GetComponent<Component::Transform>().Position.x = 0.55f;
+        shared->HardwareScene->Update(*scene);
+        for (int i = 0; i < 15; ++i)
+            render();
+        readback->DiagnoseNextFrame();
+        render();
+        context.WaitIdle();
+        const auto occluded = readback->GetPixels();
+        Check(occluded[7].z > 0 && occluded[7].w == 0, "Actual near hits failed to write single-hemisphere depth moments");
+
+        scene->DestoryEntity(blocker);
         scene->DestoryEntity(wall);
         shared->HardwareScene->Update(*scene);
         for (int i = 0; i < 12; ++i)
@@ -225,7 +270,9 @@ namespace
                   << "Reference red " << disabled[0].r << ", bounced RGB "
                   << bounced[0].r << " / " << bounced[0].g << " / " << bounced[0].b
                   << ", coverage " << bounced[1].a << ", reflector removed " << removed[0].r
-                  << ", baked green restored " << restored[0].g << '\n';
+                  << ", baked green restored " << restored[0].g << '\n'
+                  << "Requested " << bounced[7].x << ", sorted " << bounced[7].y
+                  << ", near-hit depth bins " << occluded[7].z << '\n';
         currentcamera = nullptr;
     }
 }
