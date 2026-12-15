@@ -1,8 +1,8 @@
 # Surfel GI 的 Deferred Sponza 验证
 
-> **历史基线（固定分层缓存原型）。** 当前版本的测试方法与对比数据见 [GIBS 单次漫反射实现：GPU 验证](SurfelGI-Implementation.md#5-sponza-回归定位与-gpu-验证)。下面的 0.48 ms 是旧原型的 SurfelGI Pass 中位耗时，不是 GIBS 的结果。
+> **历史基线（固定分层缓存原型）。** 当前版本的测试方法与对比数据见 [GIBS 单次漫反射实现：GPU 验证](SurfelGI-Implementation.md#5-验证)。下面的 0.48 ms 是旧原型的 SurfelGI Pass 中位耗时，不是 GIBS 的结果。
 
-当前数据、故障定位、阶段计时与调试视图见 [当前 Sponza 回归验证](SurfelGI-Implementation.md#5-sponza-回归定位与-gpu-验证)。
+当前数据、故障定位、阶段计时与调试视图见 [当前 Sponza 回归验证](SurfelGI-Implementation.md#5-验证)。
 
 ## 测试条件
 

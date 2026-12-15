@@ -38,12 +38,9 @@ uint SurfelRayPrefix(uint prefix, uint total, uint budget)
 const uint SURFEL_BIN_COUNT = 65536u;
 const uint SURFEL_BIN_BLOCKS = SURFEL_BIN_COUNT / 64u;
 
-// SIGGRAPH 2021 GIBS, pp. 123–126. Flatten the cell first and fold the
-// higher bits into the 12-bit spatial key. A 4×4 octahedral map supplies
-// the four low bits for the world-space ray direction.
-uint SurfelRayBin(uint cell, vec3 direction)
+// GIBS pp. 123–126. A 4×4 octahedral map supplies four direction bits.
+uint SurfelRayBin(uint spatial, vec3 direction)
 {
-    uint spatial = (cell ^ (cell >> 12u)) & 4095u;
     vec2 oct = direction.xy / dot(abs(direction), vec3(1));
     if (direction.z < 0.0)
         oct = (1.0 - abs(oct.yx)) * mix(vec2(-1), vec2(1), greaterThanEqual(oct, vec2(0)));

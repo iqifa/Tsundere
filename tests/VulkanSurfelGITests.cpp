@@ -6,6 +6,7 @@
 #include "Trans/SceneCamera.h"
 
 #include <array>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -17,8 +18,8 @@ namespace
     constexpr uint32_t TestBudget = 8192;
     constexpr std::array<const char*, 6> DiagnosticInputs = {
         "SurfelGI.Work", "SurfelGI.Rays", "SurfelGI.Bins",
-        "SurfelGI.DepthMoments", "SurfelGI.Pool", "SurfelGI.Grid"};
-    using Pixels = std::array<glm::vec4, 8>;
+        "SurfelGI.DepthScale", "SurfelGI.Pool", "SurfelGI.Grid"};
+    using Pixels = std::array<glm::vec4, 9>;
 
     void Check(bool condition, const char* message)
     {
@@ -38,6 +39,7 @@ namespace
             m_Set->BindStorageBuffer(3, m_Values);
             for (uint32_t index = 0; index < DiagnosticInputs.size(); ++index)
                 m_Set->BindStorageBuffer(4 + index, m_Values);
+            m_Set->BindTexture(10, nullptr, 10);
             PipelineDesc pipe;
             pipe.isCompute = true;
             pipe.pushConstantSize = sizeof(glm::uvec4);
@@ -56,6 +58,7 @@ namespace
             m_Deferred = builder.ReadTexture("ForwardOpaque.SceneColor");
             m_Surfel = builder.ReadTexture("SurfelGI.Irradiance");
             m_Normal = builder.ReadTexture("Gbuffer.Normal");
+            m_Atlas = builder.ReadTexture("SurfelGI.DepthAtlas");
             for (size_t i = 0; i < DiagnosticInputs.size(); ++i)
                 m_Diagnostics[i] = builder.ReadBuffer(DiagnosticInputs[i]);
         }
@@ -78,6 +81,9 @@ namespace
                 Check(!diagnose || buffer, "Missing GI diagnostic buffer");
                 m_Set->BindStorageBuffer(4 + i, buffer ? Ref<RHIBuffer>(m_Owner, buffer) : m_Values);
             }
+            auto* atlas = diagnose && m_Atlas.id != InvalidResourceId ? context.GetTexture(m_Atlas) : nullptr;
+            Check(!diagnose || atlas, "Surfel depth atlas unavailable");
+            m_Set->BindTexture(10, atlas ? atlas : deferred, 10);
             m_Set->Apply(0);
             auto& cmd = context.GetCmd();
             cmd.BindPipeline(m_Pipeline);
@@ -103,9 +109,26 @@ namespace
         Ref<RHIPipeline> m_Pipeline;
         Ref<RHIDescriptorSet> m_Set;
         Ref<RHIBuffer> m_Values;
-        RGTextureHandle m_Deferred, m_Surfel, m_Normal;
+        RGTextureHandle m_Deferred, m_Surfel, m_Normal, m_Atlas;
         std::array<RGBufferHandle, DiagnosticInputs.size()> m_Diagnostics{};
         bool m_Diagnose = false;
+    };
+
+    class TestAOPass final : public RenderGraphPass
+    {
+    public:
+        const char* GetName() const override { return "SSAO"; }
+        void Setup(RenderGraphBuilder& builder) override
+        {
+            RDGTextureDesc desc;
+            desc.width = Size;
+            desc.height = Size;
+            desc.format = Format::R8_UNORM;
+            desc.usage = TextureUsage::ColorAttachment | TextureUsage::Sampled;
+            builder.SetColorOutput(0, builder.CreateTexture("AO", desc), RGLoadOp::Clear,
+                                   {0.25f, 0.25f, 0.25f, 1.0f});
+        }
+        void Execute(RenderGraphContext&) override {}
     };
 
     Entity Quad(Scene& scene, const char* name, float extent, float z, float nz, glm::vec4 albedo)
@@ -164,13 +187,15 @@ namespace
             pass->SetViewportSize(Size, Size);
 
         RenderGraph graph;
-        auto setup = [&](bool enabled)
+        auto setup = [&](bool enabled, bool withAO = false)
         {
             graph.Reset();
             shared->SurfelGIActive = enabled;
             graph.AddPass(gbuffer);
             if (enabled)
                 graph.AddPass(surfel);
+            if (withAO)
+                graph.AddPass(CreateRef<TestAOPass>());
             graph.AddPass(deferred);
             graph.AddPass(forward);
             graph.AddPass(readback);
@@ -236,7 +261,16 @@ namespace
 
         Check(bounced[7].x > 0 && bounced[7].x < TestBudget && bounced[7].y == TestBudget && bounced[7].w == 0,
               "Live GPU grid membership or ray-bin permutation failed");
-        Check(bounced[7].z == 0, "Far hits or misses wrote to the directional depth map");
+        Check(bounced[7].z == 0, "Far hits or misses created a false directional blocker");
+
+        Check(bounced[8].x > 0 && bounced[8].y > 0, "Directional guide did not contribute rays");
+        setup(true, true);
+        render();
+        context.WaitIdle();
+        const auto ao = readback->GetPixels();
+        Check(ao[1].r > 0.15f && std::abs(ao[0].r / ao[1].r - 0.25f * bounced[0].r / bounced[1].r) < 0.05f,
+              "Deferred surfel indirect diffuse did not retain SSAO");
+        setup(true);
 
         auto blocker = Quad(*scene, "Close depth witness", 0.24f, 0.14f, -1, glm::vec4(1));
         blocker.GetComponent<Component::Transform>().Position.x = 0.55f;
@@ -259,6 +293,18 @@ namespace
         Check(removed[1].a > 0.5f && removed[1].r < 0.001f && removed[0].r < 0.001f,
               "Red light survived removal of the off-screen reflector");
 
+        receiver.GetComponent<Component::Transform>().Position.z = -0.15f;
+        SceneChanges::Notify(SceneChanges::Category::InstanceTransform);
+        shared->HardwareScene->Update(*scene);
+        readback->DiagnoseNextFrame();
+        render();
+        context.WaitIdle();
+        const auto moved = readback->GetPixels();
+        Check(moved[8].w > 0 && moved[8].z == moved[8].w && moved[8].y == bounced[8].y,
+              "Existing surfels did not follow the receiver instance while retaining identity");
+        receiver.GetComponent<Component::Transform>().Position.z = 0.0f;
+        SceneChanges::Notify(SceneChanges::Category::InstanceTransform);
+
         setup(false);
         render();
         context.WaitIdle();
@@ -272,7 +318,8 @@ namespace
                   << ", coverage " << bounced[1].a << ", reflector removed " << removed[0].r
                   << ", baked green restored " << restored[0].g << '\n'
                   << "Requested " << bounced[7].x << ", sorted " << bounced[7].y
-                  << ", near-hit depth bins " << occluded[7].z << '\n';
+                  << ", near-hit depth bins " << occluded[7].z << ", guided rays " << bounced[8].x
+                  << ", moved anchors " << moved[8].z << '\n';
         currentcamera = nullptr;
     }
 }

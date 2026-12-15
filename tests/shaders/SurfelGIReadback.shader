@@ -8,7 +8,7 @@ layout(push_constant) uniform Diagnostic { uvec4 u_Check; }; // ray budget, zero
 layout(binding = 0) uniform sampler2D u_Deferred;
 layout(binding = 1) uniform sampler2D u_Surfel;
 layout(binding = 2) uniform sampler2D u_Normal;
-layout(std430, binding = 3) writeonly buffer Readback { vec4 values[8]; };
+layout(std430, binding = 3) writeonly buffer Readback { vec4 values[9]; };
 
 const uint TestCapacity = 32768u;
 const uint TestRayCapacity = 131072u;
@@ -18,6 +18,7 @@ layout(std430, binding = 5) readonly buffer Rays
     uint owners[TestRayCapacity];
     uvec2 ranks[TestRayCapacity];
     uint sorted[TestRayCapacity];
+    vec4 directions[TestRayCapacity];
 };
 layout(std430, binding = 6) readonly buffer Bins
 {
@@ -25,20 +26,23 @@ layout(std430, binding = 6) readonly buffer Bins
     uint offsets[SURFEL_BIN_COUNT];
     uint blocks[SURFEL_BIN_BLOCKS];
 };
-struct DepthMoment { vec2 moments; float farthest; uint samples; };
-layout(std430, binding = 7) readonly buffer Depth { DepthMoment moments[]; };
+layout(std430, binding = 7) readonly buffer Depth { float depthScales[]; };
+layout(binding = 10) uniform sampler2D u_Atlas;
 struct Surfel { vec4 positionRadius, normal, mean, shortMean, variance; uvec4 state; };
 layout(std430, binding = 8) readonly buffer Pool { Surfel surfels[]; };
 layout(std430, binding = 9) readonly buffer Grid
 {
-    uint heads[SURFEL_GRID_CELLS];
-    uint links[];
+    uint cellEnds[SURFEL_GRID_CELLS];
+    uint cellStarts[SURFEL_GRID_CELLS];
+    uint members[];
 };
 shared uvec4 checks[64];
+shared uvec4 transport[64];
 
 void CheckLiveDispatch(uint lane)
 {
     uvec4 result = uvec4(0);
+    uvec4 evidence = uvec4(0u, 0xffffffffu, 0u, 0u);
     if (u_Check.x != 0u)
     {
         for (uint i = lane; i < u_Check.x; i += 64u)
@@ -47,50 +51,65 @@ void CheckLiveDispatch(uint lane)
             if (source >= u_Check.x || owners[source] >= TestCapacity)
                 continue;
             uvec2 rank = ranks[source];
-            if (rank.x < SURFEL_BIN_COUNT && rank.y < counts[rank.x] &&
-                blocks[rank.x / 64u] + offsets[rank.x] + rank.y == i)
+            Surfel owner = surfels[owners[source]];
+            vec4 ray = directions[source];
+            if (rank.x == SurfelRayBin(SurfelSpatialBin(owner.state.y), ray.xyz) &&
+                rank.x < SURFEL_BIN_COUNT && rank.y < counts[rank.x] &&
+                blocks[rank.x / 64u] + offsets[rank.x] + rank.y == i &&
+                abs(dot(ray.xyz, ray.xyz) - 1.0) < 1e-4 && ray.w > 0.0)
                 ++result.x;
+            float cosinePdf = max(dot(ray.xyz, owner.normal.xyz), 0.0) * (1.0 / 3.141592654);
+            if (abs(cosinePdf - ray.w) > 1e-4)
+                ++evidence.x;
         }
         for (uint id = lane; id < TestCapacity; id += 64u)
         {
             Surfel s = surfels[id];
             if (s.state.x == 0u)
                 continue;
+            evidence.y = min(evidence.y, s.state.x);
+            if (abs(s.positionRadius.z + 0.15) < 0.002)
+                ++evidence.z;
+            ++evidence.w;
             bool found = false;
             if (s.state.y < SURFEL_GRID_CELLS)
             {
-                uint node = heads[s.state.y];
-                for (uint visited = 0u; node != 0xffffffffu && visited < TestCapacity; ++visited)
-                {
-                    if (node / 64u == id)
-                    {
-                        found = true;
-                        break;
-                    }
-                    node = links[node];
-                }
+                uint first = cellStarts[s.state.y];
+                uint end = cellEnds[s.state.y];
+                if (first < end && end - first <= TestCapacity && end <= TestCapacity * 64u)
+                    for (uint entry = first; entry < end; ++entry)
+                        if (members[entry] == id)
+                        {
+                            found = true;
+                            break;
+                        }
             }
             if (!found)
                 ++result.z;
             for (uint bin = 0u; bin < 16u; ++bin)
             {
-                DepthMoment d = moments[id * 16u + bin];
-                if (d.samples == 0u)
-                    continue;
-                ++result.y;
-                if (d.moments.x <= 0.0 || d.moments.x > d.farthest ||
-                    d.moments.y < d.moments.x * d.moments.x - 1e-5 ||
-                    d.farthest > 2.0 * s.positionRadius.w + 1e-5)
+                ivec2 texel = 4 * ivec2(id & 255u, id >> 8u) + ivec2(bin & 3u, bin >> 2u);
+                vec2 moments = texelFetch(u_Atlas, texel, 0).rg;
+                if (moments.x < 0.995)
+                    ++result.y;
+                if (moments.x <= 0.0 || moments.x > 1.0 || moments.y < moments.x * moments.x - 0.001 ||
+                    float(depthScales[id]) < 2.0 * s.positionRadius.w)
                     ++result.w;
             }
         }
     }
     checks[lane] = result;
+    transport[lane] = evidence;
     barrier();
     for (uint step = 32u; step > 0u; step >>= 1u)
     {
         if (lane < step)
+        {
             checks[lane] += checks[lane + step];
+            uint oldest = min(transport[lane].y, transport[lane + step].y);
+            transport[lane] += transport[lane + step];
+            transport[lane].y = oldest;
+        }
         barrier();
     }
 }
@@ -154,5 +173,6 @@ void main()
     end = SurfelRayPrefix(16u, 16u, 32u);
     values[5] = vec4(first, second - first, end - second, SurfelRayPrefix(30014u, 30014u, 30001u));
     values[6] = CheckGridGeometry();
+    values[8] = vec4(transport[0]);
     values[7] = vec4(u_Check.x != 0u ? requested : 0u, checks[0].x, checks[0].y, checks[0].z + checks[0].w);
 }

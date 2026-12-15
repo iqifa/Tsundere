@@ -77,7 +77,7 @@ void main()
     vec4 surfel = DeferredSurfelIrradiance(pixel, u_ViewPos.w > 0.0);
     vec3 indirect = u_IBLParams.x > 0.0
         ? EvaluateIBL(surf, g.roughness, u_IBLPrefilter, u_IBLIrradiance, u_IBLBrdfLUT, u_IBLParams, aoFactor, combinedAO, surfel)
-        : mix(EvaluateAmbient(surf, u_Ambient.rgb) * aoFactor, surf.diffuseColor * surfel.rgb, surfel.a);
+        : mix(EvaluateAmbient(surf, u_Ambient.rgb) * aoFactor, surf.diffuseColor * surfel.rgb * aoFactor, surfel.a);
     vec3 result = g.emissive + indirect;
     int count = min(int(u_LightCounts + 0.5), lights.length());
     for (int i = 0; i < count; ++i)

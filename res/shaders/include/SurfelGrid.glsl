@@ -82,6 +82,39 @@ uint SurfelGridLookup(vec3 p)
     return SurfelGridCellIndex(face, ivec3(SurfelGridSlopeCells(SurfelFaceCoordinates(p, face).xy / depth), slice));
 }
 
+uint SurfelMorton3(uvec3 p)
+{
+    uint key = 0u;
+    for (uint bit = 0u; bit < 3u; ++bit)
+    {
+        uvec3 b = (p >> bit) & uvec3(1);
+        key |= (b.x | (b.y << 1u) | (b.z << 2u)) << (3u * bit);
+    }
+    return key;
+}
+
+// Distinct coarse spatial keys for the near cube and each frustum. Far
+// cells still group by face and projected position instead of XOR folding.
+uint SurfelSpatialBin(uint cell)
+{
+    const uint faceArea = uint(SURFEL_GRID_FACE_CELLS);
+    const uint centerCount = uint(SURFEL_GRID_CENTER_CELLS);
+    if (cell < centerCount)
+    {
+        uvec3 coord = uvec3(cell % 32u, (cell / 32u) % 32u, cell / faceArea);
+        return SurfelMorton3(coord / 4u);
+    }
+    uint index = cell - centerCount;
+    uint face = min(index / (faceArea * uint(SURFEL_GRID_SLICES)), 5u);
+    uint inFace = index % (faceArea * uint(SURFEL_GRID_SLICES));
+    uint angular = SurfelMorton3(uvec3((inFace % 32u) / 4u, ((inFace / 32u) % 32u) / 4u, 0u));
+    uint morton2 = 0u;
+    for (uint bit = 0u; bit < 3u; ++bit)
+        morton2 |= ((angular >> (3u * bit)) & 3u) << (2u * bit);
+    uint band = min(inFace / faceArea / 8u, 8u);
+    return 512u + 576u * face + 64u * band + morton2;
+}
+
 void SurfelGridPlanes(int face, ivec3 cell, out vec4 planes[6])
 {
     if (face == SURFEL_GRID_CENTER)

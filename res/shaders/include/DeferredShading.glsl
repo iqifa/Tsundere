@@ -184,7 +184,7 @@ vec3 EvaluateIBL(Surface s, float roughness,
     vec3 specular = (prefiltered * FssEss + irradiance * FmsEms) * iblParams.w * specAO;
 
     if (surfel.a > 0.0)
-        return mix(diffuse * iblParams.x, kD * surfel.rgb, surfel.a) + specular * iblParams.x;
+        return mix(diffuse * iblParams.x, kD * surfel.rgb * aoFactor, surfel.a) + specular * iblParams.x;
     return (diffuse + specular) * iblParams.x;
 }
 
