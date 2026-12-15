@@ -100,23 +100,25 @@ vec4 CheckGridGeometry()
     float h = SURFEL_GRID_HALF;
     vec3 n = vec3(0, 0, 1);
     vec3 p = vec3(h, 0.04, 0.04);
-    ivec3 center = ivec3(15, 8, 8), shell = ivec3(8, 8, 0);
+    int halfSide = SURFEL_GRID_SIDE / 2;
+    int edge = SURFEL_GRID_SIDE - 1;
+    ivec3 center = ivec3(edge, halfSide, halfSide), shell = ivec3(halfSide, halfSide, 0);
     bool centerAndShell = SurfelGridLookup(p - vec3(0.01, 0, 0)) == SurfelGridCellIndex(SURFEL_GRID_CENTER, center) &&
                           SurfelGridLookup(p + vec3(0.01, 0, 0)) == SurfelGridCellIndex(0, shell) &&
                           SurfelDiskIntersectsCell(p, n, 0.04, SURFEL_GRID_CENTER, center) &&
                           SurfelDiskIntersectsCell(p, n, 0.04, 0, shell);
     float d = SurfelGridBoundary(2);
     p = vec3(d, 0.04, 0.04);
-    bool depthSeam = SurfelGridLookup(p - vec3(0.01, 0, 0)) == SurfelGridCellIndex(0, ivec3(8, 8, 1)) &&
-                     SurfelGridLookup(p + vec3(0.01, 0, 0)) == SurfelGridCellIndex(0, ivec3(8, 8, 2)) &&
-                     SurfelDiskIntersectsCell(p, n, 0.04, 0, ivec3(8, 8, 1)) &&
-                     SurfelDiskIntersectsCell(p, n, 0.04, 0, ivec3(8, 8, 2));
+    bool depthSeam = SurfelGridLookup(p - vec3(0.01, 0, 0)) == SurfelGridCellIndex(0, ivec3(halfSide, halfSide, 1)) &&
+                     SurfelGridLookup(p + vec3(0.01, 0, 0)) == SurfelGridCellIndex(0, ivec3(halfSide, halfSide, 2)) &&
+                     SurfelDiskIntersectsCell(p, n, 0.04, 0, ivec3(halfSide, halfSide, 1)) &&
+                     SurfelDiskIntersectsCell(p, n, 0.04, 0, ivec3(halfSide, halfSide, 2));
     p = vec3(h + 0.3, h + 0.3, 0.04);
     int z = SurfelGridSlice(p.x);
-    bool faceSeam = SurfelDiskIntersectsCell(p, n, 0.04, 0, ivec3(15, 8, z)) &&
-                    SurfelDiskIntersectsCell(p, n, 0.04, 2, ivec3(8, 15, z));
+    bool faceSeam = SurfelDiskIntersectsCell(p, n, 0.04, 0, ivec3(edge, halfSide, z)) &&
+                    SurfelDiskIntersectsCell(p, n, 0.04, 2, ivec3(halfSide, edge, z));
     bool exactDisk = !SurfelDiskIntersectsCell(vec3(0.018, 0.018, 0.04), n, 0.022,
-                                               SURFEL_GRID_CENTER, ivec3(7, 7, 8));
+                                               SURFEL_GRID_CENTER, ivec3(halfSide - 1, halfSide - 1, halfSide));
     return vec4(centerAndShell, depthSeam, faceSeam, exactDisk);
 }
 

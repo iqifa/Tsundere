@@ -7,6 +7,8 @@ layout(binding = 4) uniform samplerCube u_Sky;
 layout(binding = 10) uniform sampler2D u_Normal;
 layout(binding = 14) uniform sampler2D u_Depth;
 layout(binding = 19, rgba16f) uniform image2D u_LowAccum;
+layout(binding = 21, rgba32f) uniform image2D u_SurfaceData;
+layout(binding = 22, rgba16f) uniform writeonly image2D u_SurfelView;
 
 layout(std140, binding = 0) uniform SurfelFrame
 {
@@ -84,9 +86,33 @@ layout(std430, binding = 18) buffer Bins
     uint u_BinBlocks[SURFEL_BIN_BLOCKS];
 };
 
+layout(std430, binding = 20) buffer RayBatches
+{
+    vec4 u_BatchMean[CAPACITY]; // RGB mean, populated depth flag
+    vec4 u_BatchSecond[CAPACITY];
+};
+
 shared float g_Coverage[64];
 shared uint g_Candidate[64];
 shared uint g_Scan[64];
+shared uint g_UsedInGroup[128];
+
+void ClearUsedInGroup()
+{
+    uint lane = gl_LocalInvocationIndex;
+    g_UsedInGroup[lane] = EMPTY;
+    g_UsedInGroup[lane + 64u] = EMPTY;
+    barrier();
+}
+
+void MarkUsed(uint id)
+{
+    // At most one global update per ID and workgroup unless its slot
+    // collides, in which case update directly without losing recency.
+    uint previous = atomicCompSwap(g_UsedInGroup[PT_Pcg(id) & 127u], EMPTY, id);
+    if (previous != id)
+        atomicMax(u_LastUsed[id], u_Frame.x);
+}
 
 vec3 ReconstructPosition(ivec2 pixel, float depth)
 {
@@ -103,21 +129,28 @@ vec3 SurfaceDerivative(ivec2 pixel, ivec2 axis, float depth, vec3 position)
     return backward ? position - ReconstructPosition(lo, nearDepth) : ReconstructPosition(hi, farDepth) - position;
 }
 
-bool ReadSurface(uvec2 pixel, out vec3 position, out vec3 normal)
+vec4 ReconstructSurface(ivec2 p)
 {
-    ivec2 p = ivec2(pixel);
     float depth = texelFetch(u_Depth, p, 0).r;
     vec4 n = texelFetch(u_Normal, p, 0);
     if (depth >= 1.0 || dot(n.xyz, n.xyz) < 0.25 || int(round(n.w)) == TS_UNLIT)
-        return false;
-    position = ReconstructPosition(p, depth);
+        return vec4(0, 0, 0, 1);
+    vec3 position = ReconstructPosition(p, depth);
     vec3 dx = SurfaceDerivative(p, ivec2(1, 0), depth, position);
     vec3 dy = SurfaceDerivative(p, ivec2(0, 1), depth, position);
     vec3 geometric = cross(dx, dy);
     float areaSquared = dot(geometric, geometric);
-    normal = areaSquared > 1e-24 ? geometric * inversesqrt(areaSquared) : normalize(n.xyz);
-    if (dot(normal, n.xyz) < 0.0)
-        normal = -normal;
+    vec3 normal = areaSquared > 1e-24 ? geometric * inversesqrt(areaSquared) : normalize(n.xyz);
+    return vec4(dot(normal, n.xyz) < 0.0 ? -normal : normal, depth);
+}
+
+bool ReadSurface(uvec2 pixel, out vec3 position, out vec3 normal)
+{
+    vec4 surface = imageLoad(u_SurfaceData, ivec2(pixel));
+    if (surface.w >= 1.0)
+        return false;
+    normal = surface.xyz;
+    position = ReconstructPosition(ivec2(pixel), surface.w);
     return true;
 }
 
@@ -322,7 +355,7 @@ void MarkRetiredSurfel(uint id)
 // distance and orientation, then use its mean for any remaining weight.
 // Use the same visibility test for the mean, so it cannot reintroduce an
 // occluded contribution discarded by the local reconstruction.
-vec4 Gather(vec3 p, vec3 n, bool resolve)
+vec4 Gather(vec3 p, vec3 n, bool resolve, float coverageLimit)
 {
     uint cell = SurfelGridLookup(p - u_Camera.xyz);
     if (cell == SURFEL_GRID_CELLS)
@@ -337,23 +370,27 @@ vec4 Gather(vec3 p, vec3 n, bool resolve)
         node = u_Links[node];
         if (s.state.x == 0u)
             continue;
-        bool local = visited++ < QUERY_SURFELS;
         vec3 delta = p - s.positionRadius.xyz;
-        float len = length(delta);
+        float distanceSquared = dot(delta, delta);
         float radius = s.positionRadius.w;
-        if ((!resolve && len >= radius) || dot(delta, s.normal.xyz) < -0.025 * radius)
+        bool local = visited < QUERY_SURFELS && distanceSquared < radius * radius;
+        if ((!resolve && !local) || dot(delta, s.normal.xyz) < -0.025 * radius)
             continue;
         float support = smoothstep(0.75, 0.99, dot(n, s.normal.xyz));
         if (resolve)
             support *= min(1.0, float(s.state.z) / 8.0);
         if (support <= 0.0)
             continue;
+        float len = sqrt(distanceSquared);
         float weight = support * Visibility(id, s, delta, len);
         float localWeight = local ? weight * (1.0 - smoothstep(0.35 * radius, radius, len)) : 0.0;
+        visited += localWeight > 0.0 ? 1u : 0u;
         total += localWeight;
         if (!resolve)
         {
-            if (total >= 1.0)
+            // Weights are nonnegative, so this point cannot beat the
+            // current tile candidate once its partial sum exceeds the limit.
+            if (total > coverageLimit)
                 return vec4(0, 0, 0, 1);
             continue;
         }
@@ -363,7 +400,7 @@ vec4 Gather(vec3 p, vec3 n, bool resolve)
         cellLight += s.mean.rgb * (cellWeight * weight);
         cellTotal += cellWeight * support;
         if (weight > 0.0)
-            atomicMax(u_LastUsed[id], u_Frame.x);
+            MarkUsed(id);
     }
     if (resolve && total < 1.0 && cellTotal > 0.0)
     {
@@ -383,7 +420,10 @@ void FindGap()
 {
     uint lane = gl_LocalInvocationIndex;
     uvec2 tile = gl_WorkGroupID.xy;
-    float least = 2.0;
+    uint tileIndex = tile.y * u_Frame.z + tile.x;
+    uint rng = PT_InitRng(tileIndex, 0u, u_Frame.x);
+    float threshold = mix(0.55, 0.80, PT_Rand(rng));
+    float least = threshold;
     uint candidate = EMPTY;
     for (uint i = 0u; i < 4u; ++i)
     {
@@ -391,9 +431,9 @@ void FindGap()
         vec3 p, n;
         if (all(lessThan(pixel, u_Config.yz)) && ReadSurface(pixel, p, n))
         {
-            float coverage = Gather(p, n, false).a;
+            float coverage = Gather(p, n, false, least).a;
             uint index = pixel.y * u_Config.y + pixel.x;
-            if (BetterGap(coverage, index, least, candidate))
+            if (coverage < threshold && BetterGap(coverage, index, least, candidate))
             {
                 least = coverage;
                 candidate = index;
@@ -416,11 +456,9 @@ void FindGap()
     if (lane != 0u)
         return;
 
-    uint tileIndex = tile.y * u_Frame.z + tile.x;
     u_TileCandidates[tileIndex] = EMPTY;
     candidate = g_Candidate[0];
-    uint rng = PT_InitRng(tileIndex, 0u, u_Frame.x);
-    if (candidate == EMPTY || g_Coverage[0] >= mix(0.55, 0.80, PT_Rand(rng)))
+    if (candidate == EMPTY)
         return;
     uvec2 pixel = uvec2(candidate % u_Config.y, candidate / u_Config.y);
     vec3 p, n;
@@ -477,22 +515,44 @@ vec3 TraceBounce(Surfel s, vec3 direction, inout uint rng, out float hitDistance
     vec3 radiance = bounce.frontFace ? material.emission.rgb : vec3(0);
     if (u_Config.x == 0u || material.metallic >= 1.0)
         return radiance;
-    uint lightIndex = min(uint(PT_Rand(rng) * float(u_Config.x)), u_Config.x - 1u);
+    // GIBS pp. 141–145. Evaluate unshadowed candidates, trace one winner.
     Surface surface = Surface(bounce.position, bounce.shadingNormal, -direction, vec3(0), vec3(0), 0.0);
-    LightSample light;
-    float distance;
-    vec2 lightXi = vec2(PT_Rand(rng), PT_Rand(rng));
-    if (!PBRSampleLight(u_Lights[lightIndex], surface, lightXi, light, distance) ||
-        dot(bounce.geometricNormal, light.L) <= 0.0)
+    uint candidateCount = min(u_Config.x, 8u);
+    float weightSum = 0.0, selectedWeight = 0.0, selectedDistance = 0.0;
+    LightSample chosen;
+    for (uint i = 0u; i < candidateCount; ++i)
+    {
+        uint lightIndex = candidateCount == u_Config.x ? i :
+            min(uint(PT_Rand(rng) * float(u_Config.x)), u_Config.x - 1u);
+        float u = PT_Rand(rng), v = PT_Rand(rng);
+        LightSample candidate;
+        float distance;
+        if (!PBRSampleLight(u_Lights[lightIndex], surface, vec2(u, v), candidate, distance) ||
+            dot(bounce.geometricNormal, candidate.L) <= 0.0)
+            continue;
+        float weight = PT_Luminance(candidate.radiance * candidate.diffuseTerm);
+        if (weight <= 0.0)
+            continue;
+        weightSum += weight;
+        if (PT_Rand(rng) * weightSum < weight)
+        {
+            selectedWeight = weight;
+            selectedDistance = distance;
+            chosen = candidate;
+        }
+    }
+    if (selectedWeight == 0.0)
         return radiance;
-    PTRay shadow = PTRay(PT_OffsetOrigin(bounce.position, bounce.geometricNormal, light.L),
-                          0.0, light.L, distance * 0.999);
+
+    PTRay shadow = PTRay(PT_OffsetOrigin(bounce.position, bounce.geometricNormal, chosen.L),
+                          0.0, chosen.L, selectedDistance * 0.999);
     if (!PT_Occluded(shadow))
     {
         vec3 color = material.baseColor.rgb *
             PT_SampleBaseColor(material.baseColorTexture, MaterialUV(bounce.uv, material.tilingOffset)).rgb;
-        radiance += light.radiance * light.diffuseTerm * color *
-            ((1.0 - material.metallic) * float(u_Config.x) / PI);
+        float normalizer = weightSum * float(u_Config.x) / (selectedWeight * float(candidateCount));
+        radiance += chosen.radiance * chosen.diffuseTerm * color *
+            ((1.0 - material.metallic) * normalizer / PI);
     }
     return radiance;
 }
@@ -632,13 +692,80 @@ void Integrate(uint id)
             s.variance.w = 1.0;
         }
     }
-    vec3 batch = sum / float(rays.y);
-    vec3 batchVariance = max(sumSquares / float(rays.y) - batch * batch, vec3(0));
-    UpdateSurfelMean(batch, batchVariance, s.state.z, rays.y, u_Environment.z,
+    u_BatchMean[id] = vec4(sum / float(rays.y), s.variance.w);
+    u_BatchSecond[id] = vec4(sumSquares / float(rays.y), 0);
+    u_Surfels[id].variance.w = s.variance.w;
+}
+
+// GIBS pp. 116–122, 179. Share this frame's observations before the
+// temporal estimator. Grid membership is broad-phase; geometric normal,
+// separation and radial visibility prevent sharing across surfaces.
+void FilterAndAccumulate(uint id)
+{
+    uint count = u_Requests[id].y;
+    if (count == 0u)
+        return;
+    Surfel s = u_Surfels[id];
+    vec3 center = s.positionRadius.xyz;
+    float radius = s.positionRadius.w;
+    vec3 local = u_BatchMean[id].rgb;
+    vec3 second = u_BatchSecond[id].rgb;
+    vec3 variance = max(second - local * local, max(s.variance.rgb, vec3(0)));
+    float noise = sqrt(PT_Luminance(variance)) / max(PT_Luminance(local), 0.025);
+    float share = max(smoothstep(0.25, 1.25, noise), 1.0 - min(float(count) / 4.0, 1.0));
+    float mass = float(count), squaresOfWeights = mass;
+    vec3 weightedMean = local * mass, weightedSecond = second * mass;
+
+    if (share > 0.0 && s.state.y < SURFEL_GRID_CELLS)
+    {
+        uint node = u_Heads[s.state.y], donors = 0u;
+        while (node != EMPTY && donors < QUERY_SURFELS)
+        {
+            uint other = node / GRID_LINKS;
+            node = u_Links[node];
+            uint otherCount = u_Requests[other].y;
+            if (other == id || otherCount == 0u)
+                continue;
+            vec4 neighborPosition = u_Surfels[other].positionRadius;
+            vec3 neighborNormal = u_Surfels[other].normal.xyz;
+            float alignment = dot(s.normal.xyz, neighborNormal);
+            if (alignment <= 0.9)
+                continue;
+            vec3 delta = center - neighborPosition.xyz;
+            float reach = radius + neighborPosition.w;
+            float dist = length(delta);
+            float thickness = 0.12 * min(radius, neighborPosition.w);
+            float plane = max(abs(dot(delta, s.normal.xyz)), abs(dot(delta, neighborNormal)));
+            if (dist >= reach || plane >= thickness)
+                continue;
+            vec4 neighborBatch = u_BatchMean[other];
+            Surfel donor = Surfel(neighborPosition, vec4(neighborNormal, 0), vec4(0), vec4(0),
+                                  vec4(0, 0, 0, neighborBatch.w), uvec4(0));
+            float visible = min(Visibility(other, donor, delta, dist), Visibility(id, s, -delta, dist));
+            float kernel = share * smoothstep(0.90, 0.99, alignment) *
+                (1.0 - smoothstep(0.0, reach, dist)) * (1.0 - smoothstep(0.0, thickness, plane)) * visible;
+            if (kernel <= 0.0)
+                continue;
+            ++donors;
+            float weight = kernel * float(otherCount);
+            mass += weight;
+            squaresOfWeights += weight * kernel;
+            weightedMean += weight * neighborBatch.rgb;
+            weightedSecond += weight * u_BatchSecond[other].rgb;
+        }
+    }
+
+    vec3 mean = weightedMean / mass;
+    vec3 batchVariance = max(weightedSecond / mass - mean * mean, vec3(0));
+    uint confidence = uint(clamp(round(mass * mass / squaresOfWeights), float(count), 65535.0));
+    UpdateSurfelMean(mean, batchVariance, s.state.z, confidence, u_Environment.z,
                      s.mean, s.shortMean, s.variance.rgb);
-    s.state.z = min(s.state.z + rays.y, 65535u);
-    s.state.w = u_Frame.x;
-    u_Surfels[id] = s;
+    // Only fields owned by this invocation are written. Other lanes read
+    // immutable position/normal and the completed RayBatches buffer.
+    u_Surfels[id].mean = s.mean;
+    u_Surfels[id].shortMean = s.shortMean;
+    u_Surfels[id].variance.xyz = s.variance.xyz;
+    u_Surfels[id].state.zw = uvec2(min(s.state.z + count, 65535u), u_Frame.x);
 }
 
 // GIBS p. 179 applies GI at quarter area before upsampling it. A low-res
@@ -684,8 +811,51 @@ vec4 Upsample(ivec2 pixel)
             total += weight;
         }
     if (total <= 1e-4 || lighting.a <= 1e-4)
-        return Gather(p, n, true);
+        return Gather(p, n, true, 1.0);
     return vec4(lighting.rgb / lighting.a, lighting.a / total);
+}
+
+// Display the actual oriented disk footprint on the visible scene geometry.
+vec4 VisualizeSurfels(uvec2 pixel)
+{
+    vec3 p, n;
+    if (!ReadSurface(pixel, p, n))
+        return vec4(0.025, 0.03, 0.04, 1.0);
+    vec3 background = vec3(0.065, 0.075, 0.09) * (0.75 + 0.25 * abs(n.z));
+    uint cell = SurfelGridLookup(p - u_Camera.xyz);
+    if (cell == SURFEL_GRID_CELLS)
+        return vec4(background, 1);
+    uint selected = EMPTY;
+    float best = 1.0;
+    uint node = u_Heads[cell];
+    while (node != EMPTY)
+    {
+        uint id = node / GRID_LINKS;
+        node = u_Links[node];
+        if (PT_Pcg(id) % max(1u, pc.stage.y) != 0u)
+            continue;
+        Surfel s = u_Surfels[id];
+        if (s.state.x == 0u || dot(n, s.normal.xyz) < 0.9)
+            continue;
+        vec3 delta = p - s.positionRadius.xyz;
+        float distanceToPlane = dot(delta, s.normal.xyz);
+        if (abs(distanceToPlane) > max(0.04 * s.positionRadius.w, 0.35 * WorldPixelSize(p)))
+            continue;
+        float diskDistance = length(delta - s.normal.xyz * distanceToPlane) / s.positionRadius.w;
+        if (diskDistance < best || (diskDistance == best && id < selected))
+        {
+            selected = id;
+            best = diskDistance;
+        }
+    }
+    if (selected == EMPTY)
+        return vec4(background, 1);
+    uint hash = PT_Pcg(selected ^ 0x72435u);
+    vec3 color = 0.25 + 0.6 * vec3(hash & 255u, (hash >> 8u) & 255u, (hash >> 16u) & 255u) / 255.0;
+    float line = clamp(WorldPixelSize(p) / u_Surfels[selected].positionRadius.w, 0.035, 0.20);
+    color *= 1.0 - 0.55 * smoothstep(1.0 - line, 1.0, best);
+    color = mix(color, vec3(0.95), 1.0 - smoothstep(0.65 * line, 1.35 * line, best));
+    return vec4(color, 1);
 }
 
 void main()
@@ -747,19 +917,36 @@ void main()
         ScanBinBlocks();
     else if (stage == 11u)
         Integrate(index);
+    else if (stage == 17u)
+        FilterAndAccumulate(index);
+    else if (stage == 18u)
+    {
+        ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+        if (all(lessThan(pixel, ivec2(u_Config.yz))))
+            imageStore(u_SurfaceData, pixel, ReconstructSurface(pixel));
+    }
     else if (stage == 12u)
     {
+        ClearUsedInGroup();
         ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
         if (any(greaterThanEqual(pixel, imageSize(u_LowAccum))))
             return;
         vec3 p, n;
         vec4 result = vec4(0);
         if (ReadSurface(uvec2(ResolveSourcePixel(pixel)), p, n))
-            result = Gather(p, n, true);
+            result = Gather(p, n, true, 1.0);
         imageStore(u_LowAccum, pixel, result);
+    }
+    else if (stage == 19u || stage == 20u)
+    {
+        uvec2 pixel = gl_GlobalInvocationID.xy;
+        if (all(lessThan(pixel, u_Config.yz)))
+            imageStore(u_SurfelView, ivec2(pixel), stage == 19u ? VisualizeSurfels(pixel) : vec4(0));
     }
     else if (stage == 13u || stage == 16u)
     {
+        if (stage == 16u)
+            ClearUsedInGroup();
         uvec2 pixel = gl_GlobalInvocationID.xy;
         if (all(lessThan(pixel, u_Config.yz)))
             imageStore(u_Accum, ivec2(pixel), stage == 16u ? Upsample(ivec2(pixel)) : vec4(0));

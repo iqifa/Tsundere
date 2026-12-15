@@ -1,8 +1,8 @@
 # Surfel GI 的 Deferred Sponza 验证
 
-> **历史基线（固定分层缓存原型）。** 当前版本的测试方法与对比数据见 [GIBS 单次漫反射实现：GPU 验证](SurfelGI-Implementation.md#5-gpu-验证)。下面的 0.48 ms 是旧原型的 SurfelGI Pass 中位耗时，不是 GIBS 的结果。
+> **历史基线（固定分层缓存原型）。** 当前版本的测试方法与对比数据见 [GIBS 单次漫反射实现：GPU 验证](SurfelGI-Implementation.md#5-sponza-回归定位与-gpu-验证)。下面的 0.48 ms 是旧原型的 SurfelGI Pass 中位耗时，不是 GIBS 的结果。
 
-当前记录（实现提交 `77f88bd`，RX 7800 XT / Vulkan Debug / 1600×900 / 32,768 条照明射线预算）：2 cm 薄墙暗侧／亮侧红光均值仍为 0.0%；与上一版 GIBS `a2a33bc` 相比，SurfelGI Pass GPU 中位耗时从 4.08 ms 增至 5.94 ms，移动时同一表面亮度相对误差 P95 从 15.4% 增至 54.0%。完整条件、覆盖率与收敛数据在上面的当前验证章节。
+当前数据、故障定位、阶段计时与调试视图见 [当前 Sponza 回归验证](SurfelGI-Implementation.md#5-sponza-回归定位与-gpu-验证)。
 
 ## 测试条件
 

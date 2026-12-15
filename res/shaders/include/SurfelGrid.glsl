@@ -3,8 +3,8 @@
 
 // SIGGRAPH 2021 GIBS, pp. 30–40. A cube and six frusta share their first face.
 // World axes stay fixed as the center follows the camera.
-const int SURFEL_GRID_SIDE = 16;
-const int SURFEL_GRID_SLICES = 96;
+const int SURFEL_GRID_SIDE = 32;
+const int SURFEL_GRID_SLICES = 192;
 const int SURFEL_GRID_FACE_CELLS = SURFEL_GRID_SIDE * SURFEL_GRID_SIDE;
 const int SURFEL_GRID_CENTER_CELLS = SURFEL_GRID_FACE_CELLS * SURFEL_GRID_SIDE;
 const uint SURFEL_GRID_CELLS = uint(SURFEL_GRID_CENTER_CELLS + 6 * SURFEL_GRID_FACE_CELLS * SURFEL_GRID_SLICES);

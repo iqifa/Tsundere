@@ -22,6 +22,8 @@
 
 本分支实现基于 GIBS 的单次漫反射间接光，覆盖 Vulkan Deferred 的不透明表面。使用支持 Ray Query 的 Vulkan 设备，在编辑器的 **Render Pass Manager** 中启用 `Gbuffer` 和 `DeferredLight`、关闭 `PathTrace`，再打开 **Surfel GI**。它不要求打开 **Ray Query Shadows**。**Surfel rays per frame** 默认 32,768；Surfel GI 激活时暂停应用烘焙 Lightmap，不支持 OpenGL 或前向路径。
 
+在视口 **Preview** 选择 **Surfel GI (irradiance)** 查看间接光，或选择 **Surfel disks** 查看圆盘。两张 Sponza GPU 实拍见 [调试视图](doc/SurfelGI-Implementation.md#6-gi-与-surfel-调试视图)。
+
 - [当前实现与 Vulkan 验证](doc/SurfelGI-Implementation.md)：空间分格、单半球径向深度、射线分桶、测试入口及当前 Sponza 指标。
 - [旧原型的 Sponza 验证（历史）](doc/SurfelGI-Sponza-Validation.md)：固定分层缓存版本的数据，不代表当前 GIBS。
 

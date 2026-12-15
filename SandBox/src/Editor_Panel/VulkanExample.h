@@ -112,6 +112,7 @@ private:
 	Ref<RHIShader> m_PostProcessShader;
     Ref<RHIShader> m_ViewportPreviewShader;
     Ref<ViewportPreviewPass> m_ViewportConvertPass;
+    int m_SurfelDiskStride = 8;
     int m_ViewportOutput = 0, m_ViewportFormat = 4, m_ViewportChannel = 0;
     glm::vec2 m_ViewportRange{0.0f, 1.0f};
     std::string m_ViewportRequestedSource;

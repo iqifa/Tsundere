@@ -21,12 +21,14 @@
 #include <iostream>
 #include <numeric>
 #include <stdexcept>
+#include <string_view>
 
 namespace
 {
     constexpr uint32_t Width = 1600, Height = 900;
     constexpr uint32_t GridX = 32, GridY = 18, ProbeCount = GridX * GridY;
     constexpr const char* OutputPath = "build/surfel-gi-tests/sponza.csv";
+    constexpr const char* MotionPath = "build/surfel-gi-tests/sponza-motion.csv";
     const glm::vec3 Eye(-11.0f, 2.15f, 0.0f);
     const glm::vec3 Target(2.5f, 2.8f, 0.0f);
 
@@ -140,6 +142,95 @@ namespace
         RGTextureHandle m_GI, m_Depth, m_Normal;
         uint32_t m_Count = ProbeCount;
         bool m_Capture = true;
+    };
+
+    class ViewCapturePass final : public RenderGraphPass
+    {
+    public:
+        ViewCapturePass()
+        {
+            m_Pixels = RHIBuffer::Create({2 * CaptureWidth * CaptureHeight * sizeof(uint32_t),
+                                         BufferUsage::Storage, true, nullptr});
+            m_Set = RHIDescriptorSet::Create();
+            m_Set->BindTexture(0, nullptr, 0);
+            m_Set->BindTexture(1, nullptr, 1);
+            m_Set->BindStorageBuffer(2, m_Pixels);
+            PipelineDesc desc;
+            desc.isCompute = true;
+            desc.shader = RHIShader::CreateCompute("tests/shaders/SurfelGIViewCapture.shader");
+            desc.descriptorSets = {m_Set};
+            Check(!!desc.shader, "Surfel GI view capture shader");
+            m_Pipeline = RHIPipeline::Create(desc);
+            Check(!!m_Pipeline, "Surfel GI view capture pipeline");
+        }
+
+        const char* GetName() const override { return "SurfelGIViewCapture"; }
+        void Setup(RenderGraphBuilder& builder) override
+        {
+            m_GI = builder.ReadTexture("SurfelGI.Irradiance");
+            m_Disks = builder.ReadTexture("SurfelGI.Disks");
+        }
+
+        void CaptureNextFrame() { m_Capture = true; }
+
+        void Execute(RenderGraphContext& context) override
+        {
+            if (!m_Capture)
+                return;
+            m_Capture = false;
+            auto* gi = context.GetTexture(m_GI);
+            auto* disks = context.GetTexture(m_Disks);
+            Check(gi && disks, "Surfel GI viewport views unavailable");
+            m_Set->Reset();
+            m_Set->BindTexture(0, gi, 0);
+            m_Set->BindTexture(1, disks, 1);
+            m_Set->BindStorageBuffer(2, m_Pixels);
+            m_Set->Apply(0);
+            auto& cmd = context.GetCmd();
+            cmd.BindPipeline(m_Pipeline);
+            cmd.BindDescriptorSet(m_Set, 0);
+            cmd.Dispatch((CaptureWidth + 7) / 8, (CaptureHeight + 7) / 8);
+            cmd.ResourceBarrier(BarrierFlags::HostRead);
+        }
+
+        void SaveViews() const
+        {
+            const auto* data = static_cast<const uint32_t*>(m_Pixels->Map());
+            Check(data != nullptr, "Surfel GI viewport readback");
+            std::array<std::vector<char>, 2> rgb;
+            uint32_t image = 0;
+            for (auto& pixels : rgb)
+            {
+                pixels.reserve(CaptureWidth * CaptureHeight * 3);
+                for (uint32_t i = 0; i < CaptureWidth * CaptureHeight; ++i)
+                {
+                    const uint32_t flipped = (CaptureHeight - 1 - i / CaptureWidth) * CaptureWidth + i % CaptureWidth;
+                    const uint32_t packed = data[image * CaptureWidth * CaptureHeight + flipped];
+                    for (uint32_t channel = 0; channel < 3; ++channel)
+                        pixels.push_back(static_cast<char>((packed >> (8 * channel)) & 255));
+                }
+                ++image;
+            }
+            m_Pixels->Unmap();
+            constexpr const char* paths[] = {"build/surfel-gi-tests/sponza-gi.ppm",
+                                             "build/surfel-gi-tests/sponza-surfels.ppm"};
+            for (size_t i = 0; i < rgb.size(); ++i)
+            {
+                std::ofstream stream(paths[i], std::ios::binary);
+                stream << "P6\n" << CaptureWidth << ' ' << CaptureHeight << "\n255\n";
+                stream.write(rgb[i].data(), rgb[i].size());
+                Check(!!stream, "Writing Sponza viewport capture failed");
+                std::cout << "Saved " << paths[i] << '\n';
+            }
+        }
+
+    private:
+        static constexpr uint32_t CaptureWidth = Width / 2, CaptureHeight = Height / 2;
+        Ref<RHIBuffer> m_Pixels;
+        Ref<RHIDescriptorSet> m_Set;
+        Ref<RHIPipeline> m_Pipeline;
+        RGTextureHandle m_GI, m_Disks;
+        bool m_Capture = false;
     };
 
     Ref<Engine::Material> Material(const Ref<RHIShader>& shader, const std::string& name, glm::vec4 color)
@@ -265,7 +356,7 @@ namespace
             m_Projection = glm::perspectiveRH_ZO(glm::radians(55.f), float(Width) / Height, 0.05f, 80.f);
         }
 
-        void Graph(bool gi, bool probes)
+        void Graph(bool gi, bool probes, const Ref<ViewCapturePass>& capture = {})
         {
             m_Context.WaitIdle();
             m_Graph.Reset();
@@ -277,6 +368,7 @@ namespace
                 m_Frame->HardwareScene->Update(*m_Scene);
                 Check(SurfelGIPass::HasScene(m_Frame->HardwareScene), "Sponza hardware scene unavailable");
                 Check(m_Surfel->Prepare(), "Sponza surfel pipeline unavailable");
+                m_Surfel->SetShowSurfels(!!capture);
                 m_Surfel->Reset();
             }
             auto gbuffer = CreateRef<GbufferPass>(m_Scene, m_Frame);
@@ -292,6 +384,8 @@ namespace
             m_Graph.AddPass(forward);
             if (probes)
                 m_Graph.AddPass(m_Probe);
+            if (capture)
+                m_Graph.AddPass(capture);
             m_Graph.Compile();
         }
 
@@ -314,10 +408,24 @@ namespace
             Engine::Profiler::EndFrame();
         }
 
+        void CaptureViews()
+        {
+            auto capture = CreateRef<ViewCapturePass>();
+            Graph(true, false, capture);
+            for (int frame = 0; frame < 63; ++frame)
+                Render();
+            capture->CaptureNextFrame();
+            Render();
+            m_Context.WaitIdle();
+            capture->SaveViews();
+        }
+
         void Measure(std::ostream& csv)
         {
             std::array<std::vector<double>, 2> graphTimes;
             std::vector<double> surfelTimes;
+            std::array<std::vector<double>, SurfelGIPass::GpuStageNames.size()> stages;
+            m_Surfel->EnableStageTimers();
             Engine::Profiler::SetEnabled(true);
             for (const bool gi : {false, true, true, false})
             {
@@ -339,6 +447,13 @@ namespace
                             surfelTimes.push_back(surfelMs);
                         }
                     csv << "gpu_" << (gi ? "on" : "off") << ',' << frame << ',' << elapsed << ',' << surfelMs << '\n';
+                    if (gi)
+                        for (size_t stage = 0; stage < stages.size(); ++stage)
+                            if (const double ms = m_Surfel->FreshStageMilliseconds(stage); ms >= 0.0)
+                            {
+                                stages[stage].push_back(ms);
+                                csv << "gpu_stage," << frame << ',' << ms << ',' << SurfelGIPass::GpuStageNames[stage] << '\n';
+                            }
                 }
             }
             Engine::Profiler::SetEnabled(false);
@@ -350,6 +465,12 @@ namespace
                           << Percentile(graphTimes[gi], 0.95) << " ms\n";
             std::cout << "GPU SurfelGI pass median/p95 " << Percentile(surfelTimes, 0.5) << '/'
                       << Percentile(surfelTimes, 0.95) << " ms\n";
+            for (size_t stage = 0; stage < stages.size(); ++stage)
+            {
+                Check(stages[stage].size() >= 50, "Insufficient Surfel GI stage timestamps");
+                std::cout << "GPU stage " << SurfelGIPass::GpuStageNames[stage] << " median/p95 "
+                          << Percentile(stages[stage], 0.5) << '/' << Percentile(stages[stage], 0.95) << " ms\n";
+            }
         }
 
         void Quality(std::ostream& csv)
@@ -361,6 +482,9 @@ namespace
             m_Context.WaitIdle();
             const auto reference = m_Probe->Read();
             m_Probe->Follow(reference, ProbeCount);
+            std::ofstream detail(MotionPath);
+            Check(!!detail, "Sponza motion CSV");
+            detail << "frame,probe,offset,x,y,z,moved_x,moved_y,moved_z,reference,current,reference_coverage,current_coverage\n";
             std::vector<double> errors;
             double worstCoverage = 1.0;
             for (int frame = 0; frame <= 32; ++frame)
@@ -378,7 +502,13 @@ namespace
                     ++visible;
                     if (moved[i].irradiance.a >= 0.5f)
                         ++covered;
-                    errors.push_back(std::abs(Luminance(moved[i]) - initial) / initial);
+                    const auto& p = reference[i].position;
+                    const auto& q = moved[i].position;
+                    const float current = Luminance(moved[i]);
+                    detail << frame << ',' << i << ',' << offset << ',' << p.x << ',' << p.y << ',' << p.z
+                           << ',' << q.x << ',' << q.y << ',' << q.z << ',' << initial << ',' << current
+                           << ',' << reference[i].irradiance.a << ',' << moved[i].irradiance.a << '\n';
+                    errors.push_back(std::abs(current - initial) / initial);
                 }
                 Check(visible >= 80, "Too few reference points visible during camera motion");
                 const double coverage = double(covered) / visible;
@@ -489,7 +619,7 @@ namespace
         RenderGraph m_Graph;
     };
 
-    void Run(RHIContext& context, const std::filesystem::path& path)
+    void Run(RHIContext& context, const std::filesystem::path& path, bool capture)
     {
         auto scene = CreateRef<Scene>();
         auto shader = RHIShader::Create("res/shaders/GBuffer.shader");
@@ -512,6 +642,11 @@ namespace
         }
         Benchmark benchmark(context, scene);
         std::filesystem::create_directories("build/surfel-gi-tests");
+        if (capture)
+        {
+            benchmark.CaptureViews();
+            return;
+        }
         std::ofstream csv(OutputPath);
         Check(!!csv, "Sponza CSV could not be created");
         csv << "test,frame_or_probe,value,secondary\n";
@@ -524,7 +659,8 @@ namespace
 
 int main(int argc, char** argv) try
 {
-    Check(argc == 2, "Usage: VulkanSurfelGISponza path-to-sponza.obj");
+    Check(argc == 2 || (argc == 3 && std::string_view(argv[2]) == "--capture-views"),
+          "Usage: VulkanSurfelGISponza path-to-sponza.obj [--capture-views]");
     Engine::Log::Init();
     std::unique_ptr<Engine::Window> window(Engine::Window::Create({"Sponza Surfel GI validation", 320, 240}));
     auto context = RHIContext::Create(static_cast<GLFWwindow*>(window->GetWindow()));
@@ -532,7 +668,7 @@ int main(int argc, char** argv) try
     try
     {
         Check(RHIRayTracingScene::IsSupported(), "Sponza validation requires Vulkan Ray Query");
-        Run(*context, argv[1]);
+        Run(*context, argv[1], argc == 3);
     }
     catch (const std::exception& error)
     {

@@ -25,8 +25,9 @@
 
 namespace
 {
+    constexpr int SurfelDiskPreview = 11;
     constexpr const char* PreviewLabels[] = {"Final color", "Scene color (before post)", "World normal + model",
-        "Base color + AO", "Metallic / roughness", "Velocity", "Emissive", "Depth", "SSAO", "GTAO", "Surfel GI"};
+        "Base color + AO", "Metallic / roughness", "Velocity", "Emissive", "Depth", "SSAO", "GTAO", "Surfel GI (irradiance)", "Surfel disks"};
     constexpr const char* PreviewFormats[] = {"RGBA8 UNORM", "R8 UNORM", "R16F", "RG16F", "RGBA16F", "RGBA32F"};
     constexpr Format PreviewFormatValues[] = {Format::RGBA8_UNORM, Format::R8_UNORM, Format::R16F,
         Format::RG16F, Format::RGBA16F, Format::RGBA32F};
@@ -390,6 +391,12 @@ void VulkanExampleLayer::DrawViewportPreviewControls()
 		changed |= ImGui::Combo("##Channel", &m_ViewportChannel, "RGB\0RGBA\0R\0G\0B\0A\0");
 		if (m_ViewportFormat == 1 || m_ViewportFormat == 2)
 			ImGui::SetItemTooltip("This format stores R only. Select R for grayscale.");
+		if (m_ViewportOutput == SurfelDiskPreview)
+		{
+			field("Disk display stride");
+			ImGui::SliderInt("##DiskDisplayStride", &m_SurfelDiskStride, 1, 32);
+			ImGui::SetItemTooltip("1 shows every visible disk. Higher values reveal overlapping disks by showing a stable subset.");
+		}
 		field("Display range");
 		changed |= ImGui::DragFloat2("##DisplayRange", &m_ViewportRange.x, 0.01f);
 		ImGui::SetItemTooltip("Maps these values to black and white. Use -1 to 1 for signed data.");
@@ -766,6 +773,7 @@ void VulkanExampleLayer::ExecuteRenderGraph()
 		if (surfelActive)
 		{
 			m_SurfelGI->SetRayBudget(static_cast<uint32_t>(m_SurfelRayBudget));
+			m_SurfelGI->SetVisualStride(static_cast<uint32_t>(m_SurfelDiskStride));
 			m_SurfelGI->SetSky(frame.IBLEnabled && currentcamera->skybox ? currentcamera->skybox->m_Cmp : nullptr,
 				frame.IBLIntensity * frame.IBLDiffuseWeight);
 		}
@@ -1122,6 +1130,7 @@ void VulkanExampleLayer::BuildRenderGraph(uint32_t width, uint32_t height)
 		if (name == "DeferredLight" && m_GraphFrameData->SurfelGIActive)
 		{
 			m_SurfelGI->SetViewportSize(width, height);
+			m_SurfelGI->SetShowSurfels(m_ViewportOutput == SurfelDiskPreview);
 			m_RenderGraph.AddPass(m_SurfelGI, "Base");
 		}
 		m_RenderGraph.AddPass(pass, m_PassManager.GetPassCategory(name));
@@ -1166,7 +1175,8 @@ void VulkanExampleLayer::BuildRenderGraph(uint32_t width, uint32_t height)
     const char* previewSources[] = {"", pathTracing ? "PathTrace.SceneColor" : "Skybox.SceneColor",
         "Gbuffer.Normal", "Gbuffer.SceneColor", "Gbuffer.MetallicRoughness",
         deferred ? "ForwardOpaque.Velocity" : "Geometry.Velocity", "Gbuffer.Emissive",
-        deferred ? "ForwardOpaque.Depth" : "Geometry.Depth", "SSAO.AO", "GTAO.AO", "SurfelGI.Irradiance"};
+        deferred ? "ForwardOpaque.Depth" : "Geometry.Depth", "SSAO.AO", "GTAO.AO", "SurfelGI.Irradiance", "SurfelGI.Disks"};
+    static_assert(IM_ARRAYSIZE(previewSources) == IM_ARRAYSIZE(PreviewLabels));
     m_ViewportRequestedSource = previewSources[m_ViewportOutput];
     {
         RenderGraph::Scope viewportScope(m_RenderGraph, "Viewport", false);

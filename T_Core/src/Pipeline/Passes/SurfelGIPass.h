@@ -1,5 +1,7 @@
 #pragma once
 
+#include <array>
+
 #include "Pipeline/Passes/PassCommon.h"
 #include "Pipeline/PathTracing/PathTraceBaseColorCache.h"
 
@@ -19,6 +21,24 @@ public:
 		m_SkyIntensity = intensity;
 	}
 	void Reset() { m_Reset = true; }
+	void SetShowSurfels(bool enabled) { m_ShowSurfels = enabled; }
+	void SetVisualStride(uint32_t stride) { m_VisualStride = glm::clamp(stride, 1u, 32u); }
+
+	inline static constexpr std::array<const char*, 5> GpuStageNames =
+		{"grid/spawn", "request/binning", "trace/integrate", "resolve", "upsample"};
+
+	void EnableStageTimers()
+	{
+		for (auto& timer : m_StageTimers)
+			if (!timer)
+				timer = RHIGpuTimer::Create();
+	}
+
+	double FreshStageMilliseconds(size_t stage) const
+	{
+		const auto& timer = m_StageTimers[stage];
+		return timer && timer->HasNewResult() ? timer->GetMilliseconds() : -1.0;
+	}
 
 	static bool HasScene(const Ref<PathTraceScene>& scene)
 	{
@@ -44,6 +64,7 @@ public:
 		m_DepthMoments = AllocateStorage(MomentBytes);
 		m_Rays = AllocateStorage(RayBytes);
 		m_Bins = AllocateStorage(BinBytes);
+		m_RayBatches = AllocateStorage(BatchBytes);
 		TextureCubeDesc skyDesc;
 		skyDesc.size = 1;
 		skyDesc.format = Format::RGBA8_UNORM;
@@ -51,7 +72,7 @@ public:
 		skyDesc.usage = TextureUsage::Sampled;
 		m_EmptySky = RHITextureCube::Create(skyDesc);
 		m_Set = RHIDescriptorSet::Create();
-		if (!m_FrameUBO || !m_Pool || !m_Grid || !m_Work || !m_DepthMoments || !m_Rays || !m_Bins || !m_EmptySky || !m_Set)
+		if (!m_FrameUBO || !m_Pool || !m_Grid || !m_Work || !m_DepthMoments || !m_Rays || !m_Bins || !m_RayBatches || !m_EmptySky || !m_Set)
 			return false;
 		m_Set->BindUniformBuffer(0, m_FrameUBO);
 		m_Set->BindStorageTexture(1, nullptr, ImageAccess::WriteOnly, 1);
@@ -73,6 +94,9 @@ public:
 		m_Set->BindStorageBuffer(17, m_Rays);
 		m_Set->BindStorageBuffer(18, m_Bins);
 		m_Set->BindStorageTexture(19, nullptr, ImageAccess::ReadWrite, 19);
+		m_Set->BindStorageBuffer(20, m_RayBatches);
+		m_Set->BindStorageTexture(21, nullptr, ImageAccess::ReadWrite, 21);
+		m_Set->BindStorageTexture(22, nullptr, ImageAccess::WriteOnly, 22);
 
 		PipelineDesc desc;
 		desc.isCompute = true;
@@ -87,6 +111,8 @@ public:
 	{
 		m_Output = {};
 		m_LowOutput = {};
+		m_SurfaceData = {};
+		m_SurfelView = {};
 		m_Normal = builder.ReadTexture("Gbuffer.Normal");
 		m_Depth = builder.ReadTexture("Gbuffer.Depth");
 		if (!Prepare() || m_Normal.id == InvalidResourceId || m_Depth.id == InvalidResourceId)
@@ -107,6 +133,7 @@ public:
 		ImportStorage(builder, m_DepthMoments, MomentBytes, "DepthMoments");
 		ImportStorage(builder, m_Rays, RayBytes, "Rays");
 		ImportStorage(builder, m_Bins, BinBytes, "Bins");
+		ImportStorage(builder, m_RayBatches, BatchBytes, "RayBatches");
 		ImportStorage(builder, m_Candidates, tileBytes, "Candidates");
 
 		RDGTextureDesc desc;
@@ -118,6 +145,17 @@ public:
 		builder.WriteTexture(m_Output);
 		builder.Export(m_Output);
 
+		if (m_ShowSurfels)
+		{
+			m_SurfelView = builder.CreateTexture("Disks", desc);
+			builder.WriteTexture(m_SurfelView);
+			builder.Export(m_SurfelView);
+		}
+		desc.format = Format::RGBA32F;
+		desc.usage = TextureUsage::Storage;
+		m_SurfaceData = builder.CreateTexture("SurfaceData", desc);
+		builder.WriteTexture(m_SurfaceData);
+		desc.format = Format::RGBA16F;
 		desc.width = (m_Width + 1) / 2;
 		desc.height = (m_Height + 1) / 2;
 		desc.usage = TextureUsage::Storage;
@@ -132,7 +170,9 @@ public:
 			return;
 		auto* output = context.GetTexture(m_Output);
 		auto* lowOutput = context.GetTexture(m_LowOutput);
-		if (!output || !lowOutput)
+		auto* surfaceData = context.GetTexture(m_SurfaceData);
+		auto* disks = m_SurfelView.id != InvalidResourceId ? context.GetTexture(m_SurfelView) : nullptr;
+		if (!output || !lowOutput || !surfaceData)
 			return;
 		auto& cmd = context.GetCmd();
 		const bool hasMaterials = m_BaseColors.Prepare(cmd, *scene);
@@ -186,6 +226,9 @@ public:
 		m_Set->BindStorageBuffer(17, m_Rays);
 		m_Set->BindStorageBuffer(18, m_Bins);
 		m_Set->BindStorageTexture(19, lowOutput, ImageAccess::ReadWrite, 19);
+		m_Set->BindStorageBuffer(20, m_RayBatches);
+		m_Set->BindStorageTexture(21, surfaceData, ImageAccess::ReadWrite, 21);
+		m_Set->BindStorageTexture(22, disks ? disks : output, ImageAccess::WriteOnly, 22);
 		m_Set->Apply(0);
 		cmd.BindPipeline(m_Pipeline);
 		cmd.BindDescriptorSet(m_Set, 0);
@@ -193,12 +236,16 @@ public:
 		if (hasMaterials)
 		{
 			cmd.ResourceBarrier(BarrierFlags::StorageBuffer);
+			BeginTiming(0, cmd);
 			Dispatch(cmd, Clear, (GridCells + 63) / 64);
+			Dispatch(cmd, Reconstruct, (m_Width + 7) / 8, (m_Height + 7) / 8);
 			Dispatch(cmd, RebuildGrid, Capacity / 64);
 			Dispatch(cmd, MarkRetired, Capacity / 64);
 			Dispatch(cmd, Retire, Capacity / 64);
 			Dispatch(cmd, FindGaps, m_Tiles.x, m_Tiles.y);
 			Dispatch(cmd, Spawn, (m_Tiles.x * m_Tiles.y + 63) / 64);
+			EndTiming(0, cmd);
+			BeginTiming(1, cmd);
 			Dispatch(cmd, RequestRays, Capacity / 64);
 			Dispatch(cmd, AllocateRays, Capacity / 64);
 			const uint32_t rayGroups = (m_RayBudget + 63) / 64;
@@ -206,24 +253,47 @@ public:
 			Dispatch(cmd, ScanBins, BinCount / 64);
 			Dispatch(cmd, ScanBinBlocks, 1);
 			Dispatch(cmd, ScatterRays, rayGroups);
+			EndTiming(1, cmd);
+			BeginTiming(2, cmd);
 			Dispatch(cmd, TraceSortedRays, rayGroups);
 			Dispatch(cmd, Integrate, Capacity / 64);
+			Dispatch(cmd, FilterAndAccumulate, Capacity / 64);
+			EndTiming(2, cmd);
+			BeginTiming(3, cmd);
 			Dispatch(cmd, Resolve, (m_Width + 15) / 16, (m_Height + 15) / 16);
+			EndTiming(3, cmd);
+			BeginTiming(4, cmd);
 		}
 		Dispatch(cmd, hasMaterials ? Upsample : ClearOutput, (m_Width + 7) / 8, (m_Height + 7) / 8, false);
+		if (hasMaterials)
+			EndTiming(4, cmd);
+		if (disks)
+			Dispatch(cmd, hasMaterials ? Visualize : ClearVisualization, (m_Width + 7) / 8, (m_Height + 7) / 8, false, m_VisualStride);
 		m_Reset = !hasMaterials;
 	}
 
 private:
+	void BeginTiming(size_t stage, RHICommandBuffer& cmd)
+	{
+		if (m_StageTimers[stage])
+			m_StageTimers[stage]->Begin(cmd);
+	}
+
+	void EndTiming(size_t stage, RHICommandBuffer& cmd)
+	{
+		if (m_StageTimers[stage])
+			m_StageTimers[stage]->End(cmd);
+	}
+
 	enum Stage : uint32_t
 	{
 		Clear, RebuildGrid, FindGaps, Spawn, RequestRays, AllocateRays, CountBins, ScanBins,
-		ScanBinBlocks, ScatterRays, TraceSortedRays, Integrate, Resolve, ClearOutput, MarkRetired, Retire, Upsample
+		ScanBinBlocks, ScatterRays, TraceSortedRays, Integrate, Resolve, ClearOutput, MarkRetired, Retire, Upsample, FilterAndAccumulate, Reconstruct, Visualize, ClearVisualization
 	};
 
-	static void Dispatch(RHICommandBuffer& cmd, Stage stage, uint32_t x, uint32_t y = 1, bool barrier = true)
+	static void Dispatch(RHICommandBuffer& cmd, Stage stage, uint32_t x, uint32_t y = 1, bool barrier = true, uint32_t parameter = 0)
 	{
-		const glm::uvec4 constants(stage, 0, 0, 0);
+		const glm::uvec4 constants(stage, parameter, 0, 0);
 		cmd.PushConstants(&constants, sizeof(constants));
 		cmd.Dispatch(x, y, 1);
 		if (barrier)
@@ -249,8 +319,8 @@ private:
 	static_assert(sizeof(FrameData) == 192, "Must match SurfelGI.shader");
 	// The storage layouts match the shader's std430 declarations.
 	static constexpr uint32_t Capacity = 32768;
-	static constexpr uint32_t GridSide = 16;
-	static constexpr uint32_t GridSlices = 96;
+	static constexpr uint32_t GridSide = 32;
+	static constexpr uint32_t GridSlices = 192;
 	static constexpr uint32_t GridCells = GridSide * GridSide * (GridSide + 6 * GridSlices);
 	static constexpr uint32_t GridLinks = 64;
 	static constexpr uint32_t BinCount = 65536;
@@ -259,21 +329,25 @@ private:
 	static constexpr uint32_t GridBytes = (GridCells + Capacity * GridLinks) * sizeof(uint32_t);
 	static constexpr uint32_t WorkBytes = (4 + Capacity * 4) * sizeof(uint32_t);
 	static constexpr uint32_t MomentBytes = Capacity * 16 * 16;
+	static constexpr uint32_t BatchBytes = Capacity * sizeof(glm::vec4) * 2;
 	static constexpr uint32_t RayBytes = MaxRayBudget * 32;
 	static constexpr uint32_t BinBytes = (2 * BinCount + BinCount / 64) * sizeof(uint32_t);
 
+	std::array<Ref<RHIGpuTimer>, GpuStageNames.size()> m_StageTimers{};
 	Ref<RGFrameData> m_FrameData;
 	Ref<RHIPipeline> m_Pipeline;
 	Ref<RHIDescriptorSet> m_Set;
-	Ref<RHIBuffer> m_FrameUBO, m_Pool, m_Grid, m_Work, m_DepthMoments, m_Candidates, m_Rays, m_Bins;
+	Ref<RHIBuffer> m_FrameUBO, m_Pool, m_Grid, m_Work, m_DepthMoments, m_Candidates, m_Rays, m_Bins, m_RayBatches;
 	Ref<RHITextureCube> m_EmptySky, m_Sky;
 	PathTraceBaseColorCache m_BaseColors;
-	RGTextureHandle m_Normal, m_Depth, m_Output, m_LowOutput;
+	RGTextureHandle m_Normal, m_Depth, m_Output, m_LowOutput, m_SurfaceData, m_SurfelView;
 	const PathTraceScene* m_LastScene = nullptr;
 	uint64_t m_LastGeometryRevision = 0, m_LastLightingRevision = 0;
 	uint32_t m_LastLightingEdit = 0;
 	glm::uvec2 m_Tiles{};
 	uint32_t m_Width = 1, m_Height = 1, m_TileBytes = 0, m_FrameNumber = 0, m_RayBudget = DefaultRayBudget;
 	float m_SkyIntensity = 0.0f;
+	uint32_t m_VisualStride = 8;
+	bool m_ShowSurfels = false;
 	bool m_Reset = true, m_SkyChanged = false, m_InitializationAttempted = false;
 };
