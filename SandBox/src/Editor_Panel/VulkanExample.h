@@ -10,10 +10,17 @@
 #include <Panels/RenderGraphViewer.h>
 #include "LightingBenchmark.h"
 #include <Scene/LightmapBake.h>
+#include <chrono>
 
 class VulkanExampleLayer :public BasePanel {
 public:
 	VulkanExampleLayer(Ref<Scene>scene, std::string name = "Example");
+	~VulkanExampleLayer() override
+	{
+		m_PendingGpuBake = false;
+		if (m_GpuBakeJob) m_GpuBakeJob->Cancel();
+		if (m_BakeProgress) m_BakeProgress->RequestCancel();
+	}
 	void DrawPostProcessMenu();
 
 private:
@@ -37,12 +44,20 @@ private:
 	void DrawSkyboxSettings();
 	void SaveSkyboxSettings();
 	void DrawLightmapPanel();
+	void StepLightmapBake();
 	void ReleaseLightmapPreview();
-	std::future<std::shared_ptr<Lightmap::Data>> m_LightmapJob;
+	std::unique_ptr<Lightmap::GpuBakeSession> m_GpuBakeJob;
+	std::shared_ptr<Lightmap::BakeProgress> m_BakeProgress;
+	std::chrono::steady_clock::time_point m_BakeStartTime{};
+	bool m_PendingGpuBake = false;
+	std::string m_BakeBackendName;
 	uint64_t m_BakeSceneRevision = 0;
 	SceneChanges::Versions m_BakeVersions{};
 	int m_BakeRays = 16;
 	int m_BakeCellSize = static_cast<int>(Lightmap::DefaultCell);
+	int m_BakeTexelBudgetM = static_cast<int>(Lightmap::DefaultTexelBudget / 1000000ull);
+	bool m_EnforceTexelLimit = false;
+	bool m_AutoSaveLightmap = true;
 	std::string m_BakeStatus;
 	std::weak_ptr<const Lightmap::Data> m_LightmapPreviewOwner;
 	Lightmap::Key m_LightmapPreviewKey{ 0, 0 };

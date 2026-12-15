@@ -14,6 +14,7 @@ public:
 	entt::registry m_Registry;
 	uint64_t Revision = 0;
 	std::shared_ptr<Lightmap::Data> lightmap;
+	std::string FilePath;
 
 	// MeshRender / Light 的增删和 patch 自动发出 SceneChanges 通知。
 	// SceneSerializer 用 registry.swap 换入新场景：两边都挂了信号，换完照样有效。
@@ -77,6 +78,7 @@ public:
 	{
 		m_Registry.clear();
 		lightmap.reset();
+		FilePath.clear();
 		++Revision;
 	}
 	void Render()

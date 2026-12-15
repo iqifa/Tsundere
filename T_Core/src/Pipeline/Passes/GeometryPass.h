@@ -142,12 +142,17 @@ public:
 		builder.Export(m_Velocity);
 
 		// Derive the pipeline rendering signature after declaring all outputs.
-		if (!m_CubePipeline)
+		RenderingSignature signature;
+		if (!builder.GetRenderingSignature(signature))
+			return;
+		if (!(m_CubePipelineDesc.renderingSignature == signature))
+			m_CubePipeline.reset();
+		m_CubePipelineDesc.renderingSignature = std::move(signature);
+		if (!m_CubePipeline && m_LitShader)
 		{
 			BindGeometryDescriptors(nullptr, nullptr);
 			m_CubePipelineDesc.descriptorSets = { m_GeometryDescriptorSet };
-			m_CubePipeline = builder.CreatePipeline(
-				m_LitShader, m_CubeVertexLayout, &m_CubePipelineDesc);
+			m_CubePipeline = RHIPipeline::Create(m_CubePipelineDesc);
 			if (m_CubePipeline)
 			{
 				m_CubePipeline->SetupVertexFormat(m_CubeVB);
@@ -155,12 +160,8 @@ public:
 			}
 		}
 
-		PipelineDesc desc = m_CubePipelineDesc;
-		desc.renderingSignature.colorFormats = { Format::RGBA16F, Format::RG16F };
-		if (m_FrameData->DenoiseShadows()) desc.renderingSignature.colorFormats.resize(4, Format::RGBA16F);
-		desc.renderingSignature.depthFormat = Format::D24_UNORM_S8_UINT;
-		desc.renderingSignature.sampleCount = m_SampleCount;
-		m_MeshRenderer.ConfigurePipeline(std::move(desc));
+		m_MeshRenderer.ConfigurePipeline(m_CubePipelineDesc);
+		m_Lightmap.SetRenderingSignature(m_CubePipelineDesc.renderingSignature);
 	}
 
 	void BeforeRender(RenderGraphContext& context) override
@@ -206,7 +207,7 @@ public:
 		if (!hadReadyMesh && m_CubePipeline && m_Scene->m_Registry.view<Component::MeshRender>().empty())
 			DrawFallbackCube(cmd, shadow, ao);
 		m_Lightmap.Draw(*m_Scene, cmd, m_FrameData->Camera.JitteredViewProj,
-			m_MeshRenderer.DefaultTexture(), m_SampleCount, true);
+			m_MeshRenderer.DefaultTexture(), true);
 	}
 
 	void SetViewportSize(uint32_t width, uint32_t height) override
@@ -320,7 +321,6 @@ private:
 		pipeDesc.dstBlend = BlendFactor::Zero;
 		pipeDesc.pushConstantSize = sizeof(DrawPushConstants);
 
-		m_CubeVertexLayout = vtxLayout;
 		m_CubePipelineDesc = pipeDesc;
 	}
 
@@ -358,7 +358,6 @@ private:
 	Ref<RHIBuffer> m_CubeVB;
 	Ref<RHIBuffer> m_CubeIB;
 	Ref<RHIPipeline> m_CubePipeline;
-	VertexLayout m_CubeVertexLayout;
 	PipelineDesc m_CubePipelineDesc;
 	RGTextureHandle m_ShadowMap;
 	RGTextureHandle m_LocalShadowMap;

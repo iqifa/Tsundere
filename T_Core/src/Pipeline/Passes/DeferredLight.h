@@ -1142,16 +1142,23 @@ public:
 		pipe.depthWrite = true;
 		pipe.depthOp = CompareOp::LessEqual;
 		pipe.pushConstantSize = sizeof(DrawPushConstants);
-		pipe.renderingSignature.colorFormats = { Format::RGBA16F, Format::RG16F };
-		if (m_FrameData->DenoiseShadows()) pipe.renderingSignature.colorFormats.resize(4, Format::RGBA16F);
-		pipe.renderingSignature.depthFormat = Format::D24_UNORM_S8_UINT;
+		if (!builder.GetRenderingSignature(pipe.renderingSignature))
+			return;
+		m_Lightmap.SetRenderingSignature(pipe.renderingSignature);
 		m_Renderer.ConfigurePipeline(std::move(pipe));
 	}
 
 	void BeforeRender(RenderGraphContext& context) override
 	{
+		auto& cmd = context.GetCmd();
+		m_Renderer.PrepareDefaultCube(cmd);
+		if (currentcamera && currentcamera->skybox && currentcamera->skybox->m_Cmp && m_FrameData)
+		{
+			if (m_FrameData->IBL.BakeIfNeeded(cmd, currentcamera->skybox->m_Cmp))
+				currentcamera->skybox->m_IBLMaps = m_FrameData->IBL.GetMaps();
+		}
 		for (size_t i = 0; i < m_Inputs.size(); ++i)
-			context.GetCmd().CopyTexture(context.GetTexture(m_Inputs[i]), context.GetTexture(m_Outputs[i]));
+			cmd.CopyTexture(context.GetTexture(m_Inputs[i]), context.GetTexture(m_Outputs[i]));
 	}
 
 	void Execute(RenderGraphContext& context) override
@@ -1162,6 +1169,13 @@ public:
 			nullptr,
 			m_AO.id != InvalidResourceId ? context.GetTexture(m_AO) : nullptr };
 		textures.localShadow = m_LocalShadow.id != InvalidResourceId ? context.GetTexture(m_LocalShadow) : nullptr;
+		if (m_FrameData && m_FrameData->IBLEnabled && m_FrameData->IBL.IsBaked())
+		{
+			const auto& maps = m_FrameData->IBL.GetMaps();
+			textures.iblPrefilter = maps.prefilteredMap;
+			textures.iblIrradiance = maps.irradianceMap;
+			textures.iblBrdfLUT = maps.brdfLUT.get();
+		}
 		m_Renderer.UploadFrame(*m_Scene, *m_FrameData, textures.shadow, false, textures.localShadow);
 		auto& cmd = context.GetCmd();
 		cmd.SetDepthTest(true);
@@ -1175,7 +1189,7 @@ public:
 					m_Renderer.Draw(cmd, *mesh, material, model, previous, textures);
 			});
 		m_Lightmap.Draw(*m_Scene, cmd, m_FrameData->Camera.JitteredViewProj,
-			m_Renderer.DefaultTexture(), 1, false);
+			m_Renderer.DefaultTexture(), false);
 	}
 
 private:

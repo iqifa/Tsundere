@@ -97,6 +97,12 @@ public:
 		if (m_SceneColor.id == InvalidResourceId)
 			return;
 		auto& cmd = context.GetCmd();
+		m_MeshRenderer.PrepareDefaultCube(cmd);
+		if (currentcamera && currentcamera->skybox && currentcamera->skybox->m_Cmp && m_FrameData)
+		{
+			if (m_FrameData->IBL.BakeIfNeeded(cmd, currentcamera->skybox->m_Cmp))
+				currentcamera->skybox->m_IBLMaps = m_FrameData->IBL.GetMaps();
+		}
 		cmd.CopyTexture(context.GetTexture(m_BaseColor), context.GetTexture(m_SceneColor));
 		cmd.CopyTexture(context.GetTexture(m_OpaqueDepth), context.GetTexture(m_OpaqueDepthSample));
 	}
@@ -129,11 +135,18 @@ public:
 		std::stable_sort(items.begin(), items.end(),
 			[](const DrawItem& a, const DrawItem& b) { return a.depth > b.depth; });
 		auto& cmd = context.GetCmd();
-		const ForwardMeshRenderer::Textures textures{
+		ForwardMeshRenderer::Textures textures{
 			m_ShadowMap.id != InvalidResourceId ? context.GetTexture(m_ShadowMap) : nullptr,
 			context.GetTexture(m_BaseColor),
 			context.GetTexture(m_OpaqueDepthSample)
 		};
+		if (m_FrameData && m_FrameData->IBLEnabled && m_FrameData->IBL.IsBaked())
+		{
+			const auto& maps = m_FrameData->IBL.GetMaps();
+			textures.iblPrefilter = maps.prefilteredMap;
+			textures.iblIrradiance = maps.irradianceMap;
+			textures.iblBrdfLUT = maps.brdfLUT.get();
+		}
 		m_MeshRenderer.UploadFrame(*m_Scene, *m_FrameData, textures.shadow, m_StableProjection);
 		for (const auto& item : items)
 			m_MeshRenderer.Draw(cmd, *item.mesh, item.material, item.model, item.previous, textures);

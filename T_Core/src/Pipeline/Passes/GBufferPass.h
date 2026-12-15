@@ -172,6 +172,11 @@ public:
 	}
 
 
+	void BeforeRender(RenderGraphContext& context) override
+	{
+		m_MaterialRenderer.PrepareDefaultCube(context.GetCmd());
+	}
+
 	void Execute(RenderGraphContext& context) override
 	{
 		auto& cmd = context.GetCmd();

@@ -1,11 +1,13 @@
 #include "ImGuiLayer.h"
 #include "Panels/EditorWindows.h"
+#include "Panels/ImGuiTheme.h"
 #include <utility>
 #include "Trans/SceneCamera.h"
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <limits>
+#include <sstream>
 #include <stdexcept>
 
 bool& EditorWindows::Lightmap()
@@ -81,13 +83,57 @@ namespace Engine
                 const auto path = PreferencesPath();
                 if (!std::filesystem::exists(path)) return;
                 std::ifstream file(path);
-                std::string nearKey, farKey;
-                float nearPlane = 0, farPlane = 0;
-                if (!(file >> nearKey >> nearPlane >> farKey >> farPlane)
-                    || nearKey != "near_clip" || farKey != "far_clip")
-                    throw std::runtime_error("Invalid camera preferences");
-                file >> std::ws;
-                if (!file.eof() || !currentcamera || !currentcamera->SetClipPlanes(nearPlane, farPlane))
+                if (!file)
+                    throw std::runtime_error("Cannot open preferences file");
+
+                bool hasNear = false;
+                bool hasFar = false;
+                float nearPlane = SceneCamera::DefaultNear;
+                float farPlane = SceneCamera::DefaultFar;
+
+                std::string line;
+                while (std::getline(file, line))
+                {
+                    std::istringstream iss(line);
+                    std::string key;
+                    if (!(iss >> key) || key.empty() || key[0] == '#')
+                        continue;
+
+                    if (key == "near_clip")
+                    {
+                        if (!(iss >> nearPlane))
+                            throw std::runtime_error("Invalid near_clip preference");
+                        hasNear = true;
+                    }
+                    else if (key == "far_clip")
+                    {
+                        if (!(iss >> farPlane))
+                            throw std::runtime_error("Invalid far_clip preference");
+                        hasFar = true;
+                    }
+                    else if (key == "ui_theme")
+                    {
+                        std::string themeKey;
+                        ImGuiTheme::ThemePreset preset = ImGuiTheme::DefaultPreset;
+                        if (!(iss >> themeKey) || !ImGuiTheme::PresetFromKey(themeKey, preset))
+                            throw std::runtime_error("Invalid ui_theme preference");
+                        ImGuiTheme::SetPreset(preset);
+                    }
+                    else if (key == "ui_scale")
+                    {
+                        float scale = ImGuiTheme::DefaultFontScale;
+                        if (!(iss >> scale) || !ImGuiTheme::SetFontScale(scale))
+                            throw std::runtime_error("Invalid ui_scale preference");
+                    }
+                    else
+                    {
+                        throw std::runtime_error("Unknown preference key: " + key);
+                    }
+                }
+
+                if (hasNear != hasFar)
+                    throw std::runtime_error("Incomplete camera clipping preferences");
+                if (hasNear && (!currentcamera || !currentcamera->SetClipPlanes(nearPlane, farPlane)))
                     throw std::runtime_error("Invalid camera clipping range");
             }
             catch (const std::exception& e) { preferenceStatus = e.what(); }
@@ -102,9 +148,13 @@ namespace Engine
                 std::filesystem::create_directories(path.parent_path());
                 temporary = path.wstring() + L"." + std::to_wstring(GetCurrentProcessId()) + L".tmp";
                 std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
+                const float nearPlane = currentcamera ? currentcamera->getNear() : SceneCamera::DefaultNear;
+                const float farPlane = currentcamera ? currentcamera->getFar() : SceneCamera::DefaultFar;
                 file << std::setprecision(std::numeric_limits<float>::max_digits10)
-                     << "near_clip " << currentcamera->getNear() << '\n'
-                     << "far_clip " << currentcamera->getFar() << '\n';
+                     << "near_clip " << nearPlane << '\n'
+                     << "far_clip " << farPlane << '\n'
+                     << "ui_theme " << ImGuiTheme::PresetToKey(ImGuiTheme::GetPreset()) << '\n'
+                     << "ui_scale " << ImGuiTheme::GetFontScale() << '\n';
                 file.close();
                 if (!file || !MoveFileExW(temporary.c_str(), path.c_str(),
                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
@@ -122,23 +172,61 @@ namespace Engine
         void DrawPreferences(bool& open)
         {
             if (!open) return;
-            ImGui::SetNextWindowSize(ImVec2(430, 240), ImGuiCond_FirstUseEver);
-            if (ImGui::Begin("Preferences", &open) && currentcamera)
+            ImGui::SetNextWindowSize(ImVec2(460, 340), ImGuiCond_FirstUseEver);
+            if (ImGui::Begin("Preferences", &open))
             {
-                ImGui::TextUnformatted("Scene Camera");
+                ImGui::TextUnformatted("Appearance");
                 ImGui::Separator();
-                float nearPlane = currentcamera->getNear();
-                float farPlane = currentcamera->getFar();
-                bool changed = ImGui::InputFloat("Near clip", &nearPlane, 0.01f, 0.1f, "%.4f");
-                changed |= ImGui::InputFloat("Far clip", &farPlane, 10.0f, 100.0f, "%.2f");
-                if (changed)
-                    preferenceStatus = currentcamera->SetClipPlanes(nearPlane, farPlane)
-                        ? "Applied. Save to keep these settings after restart."
-                        : "Enter finite values with 0 < Near < Far.";
-                ImGui::TextWrapped("Distances use world units. Changes apply immediately.");
+
+                const ImGuiTheme::ThemePreset activePreset = ImGuiTheme::GetPreset();
+                if (ImGui::BeginCombo("Theme", ImGuiTheme::PresetDisplayName(activePreset)))
+                {
+                    for (int i = 0; i < ImGuiTheme::GetPresetCount(); ++i)
+                    {
+                        const auto preset = static_cast<ImGuiTheme::ThemePreset>(i);
+                        const bool selected = (preset == activePreset);
+                        if (ImGui::Selectable(ImGuiTheme::PresetDisplayName(preset), selected))
+                        {
+                            ImGuiTheme::SetPreset(preset);
+                            preferenceStatus = "Theme applied. Save to keep after restart.";
+                        }
+                        if (selected)
+                            ImGui::SetItemDefaultFocus();
+                    }
+                    ImGui::EndCombo();
+                }
+
+                float fontScale = ImGuiTheme::GetFontScale();
+                if (ImGui::SliderFloat("UI Scale", &fontScale,
+                    ImGuiTheme::MinFontScale, ImGuiTheme::MaxFontScale, "%.2fx"))
+                {
+                    if (ImGuiTheme::SetFontScale(fontScale))
+                        preferenceStatus = "UI scale applied. Save to keep after restart.";
+                }
+
+                ImGui::Spacing();
+                if (currentcamera)
+                {
+                    ImGui::TextUnformatted("Scene Camera");
+                    ImGui::Separator();
+                    float nearPlane = currentcamera->getNear();
+                    float farPlane = currentcamera->getFar();
+                    bool changed = ImGui::InputFloat("Near clip", &nearPlane, 0.01f, 0.1f, "%.4f");
+                    changed |= ImGui::InputFloat("Far clip", &farPlane, 10.0f, 100.0f, "%.2f");
+                    if (changed)
+                        preferenceStatus = currentcamera->SetClipPlanes(nearPlane, farPlane)
+                            ? "Applied. Save to keep these settings after restart."
+                            : "Enter finite values with 0 < Near < Far.";
+                    ImGui::TextWrapped("Distances use world units. Changes apply immediately.");
+                }
+
+                ImGui::Spacing();
                 if (ImGui::Button("Restore defaults"))
                 {
-                    currentcamera->SetClipPlanes(SceneCamera::DefaultNear, SceneCamera::DefaultFar);
+                    ImGuiTheme::SetPreset(ImGuiTheme::DefaultPreset);
+                    ImGuiTheme::SetFontScale(ImGuiTheme::DefaultFontScale);
+                    if (currentcamera)
+                        currentcamera->SetClipPlanes(SceneCamera::DefaultNear, SceneCamera::DefaultFar);
                     preferenceStatus = "Defaults applied. Save to keep them after restart.";
                 }
                 ImGui::SameLine();
@@ -198,6 +286,21 @@ namespace Engine
                 ImGui::MenuItem("Profiler", nullptr, &EditorWindows::Profiler());
                 if (drawWindowMenu)
                     drawWindowMenu();
+                ImGui::EndMenu();
+            }
+            if (ImGui::BeginMenu("Theme"))
+            {
+                const ImGuiTheme::ThemePreset activePreset = ImGuiTheme::GetPreset();
+                for (int i = 0; i < ImGuiTheme::GetPresetCount(); ++i)
+                {
+                    const auto preset = static_cast<ImGuiTheme::ThemePreset>(i);
+                    const bool selected = (preset == activePreset);
+                    if (ImGui::MenuItem(ImGuiTheme::PresetDisplayName(preset), nullptr, selected))
+                    {
+                        ImGuiTheme::SetPreset(preset);
+                        SavePreferences();
+                    }
+                }
                 ImGui::EndMenu();
             }
             if (ImGui::MenuItem("Preferences..."))

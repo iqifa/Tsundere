@@ -23,6 +23,16 @@ public:
 private:
 	static ImVec4 ColorFor(int level)
 	{
+		const ImVec4 bg = ImGui::GetStyleColorVec4(ImGuiCol_WindowBg);
+		const bool lightBg = (0.299f * bg.x + 0.587f * bg.y + 0.114f * bg.z) > 0.5f;
+		if (lightBg)
+		{
+			if (level >= static_cast<int>(spdlog::level::err))
+				return ImVec4(0.78f, 0.14f, 0.14f, 1.0f);
+			if (level == static_cast<int>(spdlog::level::warn))
+				return ImVec4(0.68f, 0.44f, 0.00f, 1.0f);
+			return ImVec4(0.00f, 0.37f, 0.72f, 1.0f);
+		}
 		if (level >= static_cast<int>(spdlog::level::err))
 			return ImVec4(1.00f, 0.40f, 0.40f, 1.0f);
 		if (level == static_cast<int>(spdlog::level::warn))

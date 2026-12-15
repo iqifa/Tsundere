@@ -1,12 +1,12 @@
 #pragma once
 #include<Platform/RHI/RHIImGuiRenderer.h>
+#include "Panels/ImGuiTheme.h"
 #ifdef RenderAPI_OpenGL
 namespace OpenGL_ImGui
 {
 	void Init(Engine::Application& app) {
 
 		ImGui::CreateContext();
-		ImGui::StyleColorsDark();
 
 
 		ImGuiIO& io = ImGui::GetIO();
@@ -19,6 +19,8 @@ namespace OpenGL_ImGui
 		io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
 		io.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable;//��IMGUI�Ĵ����Ƶ�Main Window���½�����ϵͳ���ڣ�ʹ��GUI_Window�ܹ���ȫ��ʾ��
 
+
+		Engine::ImGuiTheme::ApplyOnContextInit();
 
 		GLFWwindow* window = static_cast<GLFWwindow*>(app.GetWindow().GetWindow());
 		ImGui_ImplGlfw_InitForOpenGL(window, true);

@@ -245,6 +245,11 @@ void RenderGraphBuilder::Export(RGBufferHandle buffer)
     m_Graph.ExportBuffer(buffer);
 }
 
+bool RenderGraphBuilder::GetRenderingSignature(RenderingSignature& signature) const
+{
+    return RenderGraphPipelineHelper::ExtractRenderingSignature(m_Pass, m_Graph, signature);
+}
+
 Ref<RHIPipeline> RenderGraphBuilder::CreatePipeline(
     Ref<RHIShader> shader,
     const VertexLayout& vertexLayout,

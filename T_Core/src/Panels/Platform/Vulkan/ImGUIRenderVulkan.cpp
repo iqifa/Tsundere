@@ -1,4 +1,5 @@
 #include "Platform/RHI/RHIImGuiRenderer.h"
+#include "Panels/ImGuiTheme.h"
 
 #ifdef RenderAPI_Vulkan
 
@@ -60,13 +61,14 @@ namespace Vulkan_ImGui
     {
         IMGUI_CHECKVERSION();
         ImGui::CreateContext();
-        ImGui::StyleColorsDark();
 
         ImGuiIO& io = ImGui::GetIO();
         io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
         io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
         io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
         io.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable;
+
+        Engine::ImGuiTheme::ApplyOnContextInit();
 
         GLFWwindow* window =
             static_cast<GLFWwindow*>(app.GetWindow().GetWindow());

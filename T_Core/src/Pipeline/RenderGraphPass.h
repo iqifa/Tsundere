@@ -111,6 +111,9 @@ public:
 	// 获取当前 Pass 名称（用于资源命名）
 	const std::string& GetPassName() const { return m_PassName; }
 
+	// Extract the rendering signature after all attachments have been declared.
+	bool GetRenderingSignature(RenderingSignature& signature) const;
+
 	// 为当前 Pass 创建 Pipeline（自动从 attachments 提取配置）
 	Ref<RHIPipeline> CreatePipeline(
 		Ref<RHIShader> shader,

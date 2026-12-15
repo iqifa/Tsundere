@@ -196,12 +196,13 @@ public:
     {
         try
         {
-            std::ostringstream out;
+            std::stringstream out;
             out << std::setprecision(std::numeric_limits<float>::max_digits10);
             std::vector<entt::entity> entities;
             std::unordered_map<const Engine::Material*, size_t> materialIds;
             for (auto entity : scene.m_Registry.view<Component::ID>()) entities.push_back(entity);
-            out << "# Tsundere Scene File\nVersion: " << (scene.lightmap ? 8 : 7) << "\n";
+            const bool hasLightmap = scene.lightmap && !scene.lightmap->atlases.empty();
+            out << "# Tsundere Scene File\nVersion: " << (hasLightmap ? 9 : 7) << "\n";
             out << "SceneCamera: " << (currentcamera != nullptr) << '\n';
             if (currentcamera)
             {
@@ -258,15 +259,29 @@ public:
                 }
                 out << '\n';
             }
-            if (scene.lightmap) Lightmap::Write(out, scene.lightmap.get());
             // Write beside the destination, then atomically replace it on Windows.
             const std::filesystem::path target = std::filesystem::absolute(path);
+            const std::filesystem::path sidecar = Lightmap::DefaultSidecarPath(target.string());
+            if (hasLightmap)
+            {
+                std::string lmError;
+                if (!Lightmap::SaveAndBindFile(sidecar.string(), *scene.lightmap, lmError))
+                    throw std::runtime_error("Cannot save lightmap file: " + lmError);
+                out << "LightmapFile: " << std::quoted(sidecar.filename().string()) << '\n';
+            }
+            else
+            {
+                std::error_code ec;
+                if (!sidecar.empty() && std::filesystem::exists(sidecar, ec))
+                    std::filesystem::remove(sidecar, ec);
+            }
             auto temporary = target;
             temporary += "." + std::to_string(uint64_t(UID())) + ".tmp";
             try
             {
                 std::ofstream file(temporary, std::ios::binary);
-                file << out.str();
+                file << out.rdbuf();
+                if (!file) throw std::runtime_error("Cannot write scene file");
                 file.close();
                 if (!file) throw std::runtime_error("Cannot write scene file");
                 if (!MoveFileExW(temporary.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
@@ -278,6 +293,7 @@ public:
                 std::filesystem::remove(temporary, ignored);
                 throw;
             }
+            scene.FilePath = target.string();
             error.clear();
             return true;
         }
@@ -296,11 +312,13 @@ public:
                 throw std::runtime_error("Unsupported scene format");
             Field(in, "Version:");
             in >> version;
+            // 9 = Lightmap 存为独立二进制侧车文件 (.tlightmap)，.tscene 仅保存文件名引用；
+            // 8 = Lightmap 以十六进制内嵌在 .tscene（仍兼容读取）；
             // 7 = Light 增加 SourceRadius（立体角采样半径/太阳角半径）；
             // 6 = 保存编辑器/场景相机（位置、偏航/俯仰角、FOV、近远裁剪面）；
             // 5 = Light 不再存方向（改由 Transform.Rotation 决定）；4 = Tag 增加 Static；3 仍可读取（Static 默认 false）
-            if (version < 3 || version > 8)
-                throw std::runtime_error("Unsupported scene version: " + std::to_string(version) + " (expected 3 to 8)");
+            if (version < 3 || version > 9)
+                throw std::runtime_error("Unsupported scene version: " + std::to_string(version) + " (expected 3 to 9)");
             bool hasSceneCamera = false;
             glm::vec3 camPos(0.0f);
             float camYaw = 90.0f, camPitch = 0.0f;
@@ -396,7 +414,46 @@ public:
                 }
                 if (!in) throw std::runtime_error("Truncated or malformed scene");
             }
-            if (version >= 8) loaded.lightmap = Lightmap::Read(in);
+            const std::filesystem::path sceneAbs = std::filesystem::absolute(path);
+            if (version == 8)
+            {
+                loaded.lightmap = Lightmap::Read(in);
+            }
+            else if (version >= 9)
+            {
+                Field(in, "LightmapFile:");
+                std::string relName;
+                if (!(in >> std::quoted(relName)))
+                    throw std::runtime_error("Invalid scene lightmap file reference");
+                std::error_code ec;
+                std::filesystem::path lmPath = sceneAbs.parent_path() / relName;
+                if (relName.empty() || !std::filesystem::exists(lmPath, ec))
+                    lmPath = Lightmap::DefaultSidecarPath(sceneAbs.string());
+                if (!lmPath.empty() && std::filesystem::exists(lmPath, ec))
+                {
+                    std::string lmErr;
+                    loaded.lightmap = Lightmap::LoadFromFile(lmPath.string(), lmErr);
+                    if (!loaded.lightmap && !lmErr.empty())
+                        Warn_Core("Failed to load lightmap '{}': {}", lmPath.string(), lmErr);
+                }
+                else
+                {
+                    Warn_Core("Lightmap sidecar file not found for scene '{}'", sceneAbs.string());
+                }
+            }
+            else
+            {
+                // Auto-pick up a matching .tlightmap sidecar saved beside an older scene file.
+                std::error_code ec;
+                const std::filesystem::path sidecar = Lightmap::DefaultSidecarPath(sceneAbs.string());
+                if (!sidecar.empty() && std::filesystem::exists(sidecar, ec))
+                {
+                    std::string lmErr;
+                    loaded.lightmap = Lightmap::LoadFromFile(sidecar.string(), lmErr);
+                    if (!loaded.lightmap && !lmErr.empty())
+                        Warn_Core("Failed to auto-load lightmap '{}': {}", sidecar.string(), lmErr);
+                }
+            }
             in >> std::ws;
             if (!in.eof()) throw std::runtime_error("Unexpected scene data");
             for (const auto& [id, parent] : parents)
@@ -415,6 +472,7 @@ public:
             }
             scene.m_Registry.swap(loaded.m_Registry);
             scene.lightmap = std::move(loaded.lightmap);
+            scene.FilePath = sceneAbs.string();
             ++scene.Revision;
             if (hasSceneCamera && currentcamera)
             {

@@ -12,7 +12,8 @@ namespace
 {
     void Check(bool ok, const char* message) { if (!ok) throw std::runtime_error(message); }
 
-    Entity Triangle(Scene& scene, uint64_t uid, float extent, float z, bool downward)
+    Entity Triangle(Scene& scene, uint64_t uid, float extent, float z, bool downward,
+        uint32_t extraDegenerateTriangles = 0)
     {
         auto entity = scene.CreateEntityWithUID(UID(uid), "Lightmap fixture");
         auto& renderer = entity.AddComponent<Component::MeshRender>();
@@ -23,10 +24,72 @@ namespace
         mesh.vertices = {Vertex({-extent,-extent,z}), Vertex({extent,-extent,z}), Vertex({0,extent,z})};
         for (auto& vertex : mesh.vertices) vertex.Normal = {0,0,downward ? -1.0f : 1.0f};
         mesh.indices = downward ? std::vector<uint32_t>{0,2,1} : std::vector<uint32_t>{0,1,2};
+        mesh.indices.resize(mesh.indices.size() + 3 * extraDegenerateTriangles, 0);
         mesh.setupMesh();
         My_map::m_ModleMap[renderer.ModelPath] = model;
         entity.GetComponent<Component::Tag>().Static = true;
         return entity;
+    }
+
+    void TestBakeAboveOldBudget()
+    {
+        Scene scene;
+        constexpr uint32_t cell = 16;
+        constexpr uint32_t trianglesPerSide = 128;
+        constexpr uint64_t expectedTexels = 2048ull * 2048 + cell * cell;
+        // The first atlas fills the former budget exactly. The second adds one cell.
+        // Zero-area triangles still reserve atlas cells but skip hemisphere sampling.
+        Triangle(scene, 20, 0, 0, false, trianglesPerSide * trianglesPerSide - 1);
+        Triangle(scene, 21, 0, 0, false);
+
+        // Explicit custom limit below expectedTexels must reject the bake.
+        bool rejectedByCustomLimit = false;
+        try { Lightmap::StartBake(scene, 1, cell, expectedTexels - 1).get(); }
+        catch (const std::runtime_error&) { rejectedByCustomLimit = true; }
+        Check(rejectedByCustomLimit, "explicit custom texel limit must block bake when exceeded");
+
+        // Default (0 = unlimited) must allow baking above the old 4M budget,
+        // and BakeProgress must track atlases, triangles, and completion state.
+        auto progress = std::make_shared<Lightmap::BakeProgress>();
+        scene.lightmap = Lightmap::StartBake(scene, 1, cell, 0, progress).get();
+        Check(progress->GetStage() == Lightmap::BakeStage::Finished &&
+            progress->completedAtlases.load() == 2 && progress->totalAtlases.load() == 2 &&
+            progress->completedTriangles.load() == trianglesPerSide * trianglesPerSide + 1 &&
+            progress->totalTriangles.load() == trianglesPerSide * trianglesPerSide + 1 &&
+            progress->Fraction() == 1.0f, "bake progress must reach 100% on completion");
+
+        // Pre-cancelled progress must abort cleanly.
+        auto cancelProgress = std::make_shared<Lightmap::BakeProgress>();
+        auto cancelFuture = Lightmap::StartBake(scene, 1, cell, 0, cancelProgress);
+        cancelProgress->RequestCancel();
+        try { (void)cancelFuture.get(); }
+        catch (const std::runtime_error&) { Check(cancelProgress->GetStage() == Lightmap::BakeStage::Cancelled, "cancelled stage"); }
+
+        const auto stats = Lightmap::ComputeMemoryStats(scene.lightmap.get());
+        Check(stats.atlasCount == 2 && stats.totalTexels == expectedTexels &&
+            stats.cpuBytes == expectedTexels * 4 &&
+            stats.diskBytes == 16 + 2 * 104 + expectedTexels * 4 &&
+            stats.maxAtlasSide == 2048, "bake must allocate both atlases above 4M texels");
+
+        const std::string path = "build/lightmap-tests/above-old-budget.tscene";
+        const std::string sidecar = Lightmap::DefaultSidecarPath(path);
+        std::string error;
+        if (!SceneSerializer::Save(scene, path, error))
+            throw std::runtime_error(error);
+        Check(std::filesystem::exists(sidecar), "binary .tlightmap sidecar must be created on scene save");
+        Check(Lightmap::UpdateAppliedFlagInFile(sidecar, true), "update applied flag in .tlightmap");
+        Scene restored;
+        if (!SceneSerializer::Load(restored, path, error))
+            throw std::runtime_error(error);
+        Check(restored.lightmap && restored.lightmap->applied && restored.lightmap->atlases.size() == 2, "large scene atlas count and applied flag");
+        for (const auto& [key, atlas] : scene.lightmap->atlases)
+        {
+            const auto& loaded = restored.lightmap->atlases.at(key);
+            Check(loaded.triangles == atlas.triangles && loaded.cell == cell && loaded.rgba == atlas.rgba,
+                "large scene atlas metadata and pixels must round-trip");
+        }
+        std::filesystem::remove(path);
+        std::filesystem::remove(sidecar);
     }
 
     void Run()
@@ -100,35 +163,48 @@ namespace
         Check(restoredHigh && restoredHigh->atlases.at({10, 0}).cell == 8 &&
             restoredHigh->atlases.at({10, 0}).rgba == hiAtlas.rgba, "custom cell resolution round trip");
 
-        GLuint fbo{}, attachments[2]{}, depth{};
+        GLuint fbo{}, attachments[4]{}, depth{};
         glGenFramebuffers(1, &fbo);
         glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-        glGenTextures(2, attachments);
-        for (int i = 0; i < 2; ++i)
+        glGenTextures(4, attachments);
+        for (int i = 0; i < 4; ++i)
         {
             glBindTexture(GL_TEXTURE_2D, attachments[i]);
-            glTexStorage2D(GL_TEXTURE_2D, 1, i ? GL_RG16F : GL_RGBA16F, 16, 16);
+            glTexStorage2D(GL_TEXTURE_2D, 1, i == 1 ? GL_RG16F : GL_RGBA16F, 16, 16);
             glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0+i, GL_TEXTURE_2D, attachments[i], 0);
         }
         glGenRenderbuffers(1, &depth);
         glBindRenderbuffer(GL_RENDERBUFFER, depth);
         glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, 16, 16);
         glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, depth);
-        const GLenum outputs[]{GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
-        glDrawBuffers(2, outputs);
+        const GLenum outputs[]{GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1,
+            GL_COLOR_ATTACHMENT2, GL_COLOR_ATTACHMENT3};
         Check(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE, "lightmap framebuffer");
         glViewport(0,0,16,16);
         const uint8_t whitePixel[]{255,255,255,255};
         auto fallback = RHITexture2D::Create({1,1,Format::RGBA8_UNORM,FilterMode::Linear,FilterMode::Linear,
             WrapMode::ClampToEdge,WrapMode::ClampToEdge,false,whitePixel});
         LightmapApply apply;
-        auto draw = [&](float z, float expectedRed) {
+        auto draw = [&](float z, float expectedRed, bool denoise = false) {
+            RenderingSignature signature;
+            signature.colorFormats = {Format::RGBA16F, Format::RG16F};
+            signature.depthFormat = Format::D24_UNORM_S8_UINT;
+            if (denoise)
+                signature.colorFormats.resize(4, Format::RGBA16F);
+            glDrawBuffers(static_cast<GLsizei>(signature.colorFormats.size()), outputs);
+            apply.SetRenderingSignature(signature);
             glDepthMask(GL_TRUE);
             glClearBufferfi(GL_DEPTH_STENCIL, 0, z, 0);
             const float base[]{0.25f,0.25f,0.25f,1.0f}, velocity[]{0.5f,0.25f,0,0};
+            const float shadowInputs[2][4]{{0.5f,0.25f,0.125f,1.0f}, {0.125f,0.0625f,0.0f,0.5f}};
             glClearBufferfv(GL_COLOR,0,base);
             glClearBufferfv(GL_COLOR,1,velocity);
-            apply.Draw(scene,*RHIContext::Get()->GetCommandBuffer(),glm::mat4(1),fallback,1,true);
+            if (denoise)
+            {
+                glClearBufferfv(GL_COLOR, 2, shadowInputs[0]);
+                glClearBufferfv(GL_COLOR, 3, shadowInputs[1]);
+            }
+            apply.Draw(scene,*RHIContext::Get()->GetCommandBuffer(),glm::mat4(1),fallback,true);
             float pixel[4]{};
             glReadBuffer(GL_COLOR_ATTACHMENT0);
             glReadPixels(8,8,1,1,GL_RGBA,GL_FLOAT,pixel);
@@ -136,7 +212,18 @@ namespace
             glReadBuffer(GL_COLOR_ATTACHMENT1);
             glReadPixels(8,8,1,1,GL_RG,GL_FLOAT,pixel);
             Check(pixel[0] == 0.5f && pixel[1] == 0.25f, "preserve velocity");
+            if (denoise)
+            {
+                for (int i = 0; i < 2; ++i)
+                {
+                    glReadBuffer(outputs[i + 2]);
+                    glReadPixels(8,8,1,1,GL_RGBA,GL_FLOAT,pixel);
+                    Check(std::equal(pixel, pixel + 4, shadowInputs[i]), "preserve shadow denoiser inputs");
+                }
+            }
         };
+        draw(0.5f, 2.25f);
+        draw(0.5f, 2.25f, true);
         draw(0.5f, 2.25f);
         draw(0.25f, 0.25f);
         scene.lightmap->applied = false;
@@ -145,8 +232,9 @@ namespace
         receiver.GetComponent<Component::Transform>().Position.x = 0.1f;
         draw(0.5f, 0.25f);
         glDeleteFramebuffers(1, &fbo);
-        glDeleteTextures(2, attachments);
+        glDeleteTextures(4, attachments);
         glDeleteRenderbuffers(1, &depth);
+        TestBakeAboveOldBudget();
         My_map::Clear();
     }
 }

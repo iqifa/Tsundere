@@ -75,6 +75,7 @@ VulkanExampleLayer::VulkanExampleLayer(Ref<Scene> scene, std::string name)
 
 void VulkanExampleLayer::OnUpdate()
 {
+	StepLightmapBake();
 	if (m_ViewPortSize.x <= 0.0f || m_ViewPortSize.y <= 0.0f)
 		return;
 
