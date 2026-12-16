@@ -45,7 +45,7 @@ struct DeferredLightDrawUBO
 {
 	glm::mat4 InvViewProjNoTrans;
 	glm::mat4 View;
-	glm::vec4 ViewPos;
+	glm::vec4 ViewPos; // w = Surfel GI output is available
 	glm::vec2 ViewportSize;
 	glm::vec2 ShadowMapSize;
 	float Near;
@@ -105,6 +105,7 @@ public:
 		m_Emissive = builder.ReadTexture("Gbuffer.Emissive");
 		m_Normal = builder.ReadTexture("Gbuffer.Normal");
 		m_MetallicRoughness = builder.ReadTexture("Gbuffer.MetallicRoughness");
+		m_SurfelGI = builder.ReadTexture("SurfelGI.Irradiance");
 		m_AO = builder.ReadTexture("GTAO.AO");
 		m_UsingGTAO = (m_AO.id != InvalidResourceId);
 		if (!m_UsingGTAO)
@@ -213,7 +214,8 @@ public:
 		DeferredLightDrawUBO dlduo{};
 		dlduo.InvViewProjNoTrans = glm::inverse(frameCamera.JitteredViewProj);
 		dlduo.View = frameCamera.View;
-		dlduo.ViewPos = glm::vec4(currentcamera->getpos(), 0.0f);
+		auto* surfelGI = m_SurfelGI.id != InvalidResourceId ? context.GetTexture(m_SurfelGI) : nullptr;
+		dlduo.ViewPos = glm::vec4(currentcamera->getpos(), surfelGI ? 1.0f : 0.0f);
 		dlduo.ViewportSize = { static_cast<float>(m_Width), static_cast<float>(m_Height) };
 		dlduo.Near = currentcamera->getNear();
 		dlduo.Far = currentcamera->getFar();
@@ -267,6 +269,9 @@ public:
 		m_DeferredDescriptorSet->BindUniformBuffer(7, m_LocalShadowUBO);
 		m_FrameData->BindShadowTLAS(*m_DeferredDescriptorSet);
 		m_DeferredDescriptorSet->BindTexture(21, localAtlas ? localAtlas : m_DefaultTex.get(), 21);
+#ifdef RenderAPI_Vulkan
+		m_DeferredDescriptorSet->BindTexture(26, surfelGI ? surfelGI : m_DefaultTex.get(), 26);
+#endif
 		m_DeferredDescriptorSet->Apply(0);
 
 		cmd.BindPipeline(m_DeferredPipeline);
@@ -342,6 +347,9 @@ public:
 		m_TileLightDescSet->BindUniformBuffer(7, m_LocalShadowUBO);
 		m_FrameData->BindShadowTLAS(*m_TileLightDescSet);
 		m_TileLightDescSet->BindTexture(21, localAtlas ? localAtlas : m_DefaultTex.get(), 21);
+#ifdef RenderAPI_Vulkan
+		m_TileLightDescSet->BindTexture(26, surfelGI ? surfelGI : m_DefaultTex.get(), 26);
+#endif
 		m_TileLightDescSet->Apply(0);
 
 		// Unlit-only tiles (offset 32 bytes)
@@ -433,6 +441,9 @@ private:
 			m_DeferredDescriptorSet->BindUniformBuffer(7, m_LocalShadowUBO);
 			m_FrameData->BindShadowTLAS(*m_DeferredDescriptorSet);
 			m_DeferredDescriptorSet->BindTexture(21, m_DefaultTex, 21);
+#ifdef RenderAPI_Vulkan
+			m_DeferredDescriptorSet->BindTexture(26, m_DefaultTex, 26);
+#endif
 			m_DeferredDescriptorSet->MarkBindingAsDynamic(0);
 		}
 		else
@@ -526,6 +537,9 @@ private:
 			m_TileLightDescSet->BindUniformBuffer(7, m_LocalShadowUBO);
 			m_FrameData->BindShadowTLAS(*m_TileLightDescSet);
 			m_TileLightDescSet->BindTexture(21, m_DefaultTex, 21);
+#ifdef RenderAPI_Vulkan
+			m_TileLightDescSet->BindTexture(26, m_DefaultTex, 26);
+#endif
 		}
 	}
 
@@ -607,7 +621,7 @@ private:
 	Ref<RHIPipeline> m_TileLightComplexPipeline;
 
 	RGTextureHandle m_Dep_Stencil;
-	RGTextureHandle m_DeferredLight;
+	RGTextureHandle m_DeferredLight, m_SurfelGI;
 	RGTextureHandle m_Albedo;
 	RGTextureHandle m_Velocity;
 	RGTextureHandle m_Normal;
@@ -1151,6 +1165,7 @@ public:
 	void BeforeRender(RenderGraphContext& context) override
 	{
 		auto& cmd = context.GetCmd();
+		// Forward-only shaders can declare IBL samplers even without a sky.
 		m_Renderer.PrepareDefaultCube(cmd);
 		if (currentcamera && currentcamera->skybox && currentcamera->skybox->m_Cmp && m_FrameData)
 		{
@@ -1188,8 +1203,9 @@ public:
 				if (!reflection.Transparent && reflection.RenderPass == MaterialRenderPass::Forward)
 					m_Renderer.Draw(cmd, *mesh, material, model, previous, textures);
 			});
-		m_Lightmap.Draw(*m_Scene, cmd, m_FrameData->Camera.JitteredViewProj,
-			m_Renderer.DefaultTexture(), false);
+		if (!m_FrameData->SurfelGIActive)
+			m_Lightmap.Draw(*m_Scene, cmd, m_FrameData->Camera.JitteredViewProj,
+				m_Renderer.DefaultTexture(), false);
 	}
 
 private:

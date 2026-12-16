@@ -36,4 +36,5 @@ struct CompiledShader
 // instance name and each member's SPIR-V offset. Sources using
 // GL_ARB_bindless_texture cannot go through SPIR-V and are passed to the
 // driver as written (no #include, no reflection).
-CompiledShader CompileShaderFile(const std::string& filepath, ShaderTarget target, bool rayShadows = false, bool denoiseShadows = false);
+CompiledShader CompileShaderFile(const std::string& filepath, ShaderTarget target, bool rayShadows = false,
+    bool denoiseShadows = false, bool fragmentAtomics = false);

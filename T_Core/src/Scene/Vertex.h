@@ -21,8 +21,8 @@ struct Vertex {
     glm::vec3 Position;
     glm::vec3 Normal;
     glm::vec2 TexCoords;
-    glm::vec3 Tangent;
-    glm::vec3 Bitangent;
+    glm::vec3 Tangent{0.0f};
+    glm::vec3 Bitangent{0.0f};
     int       m_BoneIDs[MAX_BONE_INFLUENCE] = {};
     float     m_Weights[MAX_BONE_INFLUENCE] = {};
 };

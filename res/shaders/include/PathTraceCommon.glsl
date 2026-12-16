@@ -42,6 +42,7 @@
 
 #define PT_INF 1e30
 
+#ifndef PT_CUSTOM_FRAME
 // 208 字节，std140。
 layout(std140, binding = PT_BINDING_FRAME) uniform PerPass_PathTrace
 {
@@ -60,6 +61,7 @@ layout(std140, binding = PT_BINDING_FRAME) uniform PerPass_PathTrace
 #ifndef PT_ACCUM_DECLARED
 #error The entry .shader must declare u_Accum and define PT_ACCUM_DECLARED
 #endif
+#endif // PT_CUSTOM_FRAME
 
 // 80 字节，std430。
 struct PTMaterial

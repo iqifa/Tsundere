@@ -5,7 +5,12 @@
 #include "Platform/RHI/RHIVulkanContext.h"
 #include "Platform/RenderAPIConfig.h"
 #include "Platform/Vulkan/VulkanDeletionQueue.h"
+#include "Platform/Vulkan/VulkanDescriptorSet.h"
+#include "Platform/Vulkan/VulkanPipeline.h"
+#include "Platform/Vulkan/VulkanMesh.h"
+#include "Platform/RHI/RHIShader.h"
 #include "Scene/BVH.h"
+#include "Scene/Vertex.h"
 
 #include <algorithm>
 #include <chrono>
@@ -211,6 +216,8 @@ void VulkanRayTracingScene::Retire(std::vector<VkAccelerationStructureKHR> handl
 
 void VulkanRayTracingScene::Clear()
 {
+	m_SkinPipeline.reset();
+	m_SkinSets.clear();
 	std::vector<VkAccelerationStructureKHR> handles;
 	std::vector<DeviceBuffer> storage;
 	for (auto& [key, blas] : m_BLASCache)
@@ -227,8 +234,90 @@ void VulkanRayTracingScene::Clear()
 	Retire(std::move(handles), std::move(storage));
 }
 
+void VulkanRayTracingScene::RecordSkinning(VkCommandBuffer cmd, const BVHSceneData& geometry,
+	const RHISkinningBatch& skin)
+{
+	static_assert(sizeof(Vertex) == 88 && offsetof(Vertex, Normal) == 12 &&
+		offsetof(Vertex, TexCoords) == 24 && offsetof(Vertex, Tangent) == 32 &&
+		offsetof(Vertex, Bitangent) == 44 && offsetof(Vertex, m_BoneIDs) == 56 &&
+		offsetof(Vertex, m_Weights) == 72, "SkinMesh.shader vertex layout");
+	if (!skin.triangles || !skin.attribs || skin.triangles->GetSize() < geometry.triangles.size() * sizeof(GPUBVHTriangle)
+		|| skin.attribs->GetSize() < geometry.attribs.size() * sizeof(GPUBVHTriangleAttrib))
+		throw std::runtime_error("Invalid skinning destination");
+	std::vector<VkDescriptorSet> sets;
+	for (const auto& job : skin.jobs)
+	{
+		auto* source = dynamic_cast<VulkanMesh*>(job.source.get());
+		auto* target = dynamic_cast<VulkanMesh*>(job.output.get());
+		const auto& range = geometry.blas.at(job.blasIndex);
+		if (!source || !target || source == target || !job.palette || !source->IsValid() || !target->IsValid() ||
+			!source->GetVertexCount() || source->GetVertexCount() != target->GetVertexCount() ||
+			source->GetIndexCount() != target->GetIndexCount() || !range.triangleCount ||
+			source->GetIndexCount() / 3 != range.triangleCount ||
+			uint64_t(range.triangleOffset) + range.triangleCount > std::min(geometry.triangles.size(), geometry.attribs.size()))
+			throw std::runtime_error("Invalid skinning geometry");
+		if (sets.size() == m_SkinSets.size())
+			m_SkinSets.push_back(RHIDescriptorSet::Create());
+		auto& set = m_SkinSets[sets.size()];
+		set->BindStorageBuffer(0, source->VertexBuffer());
+		set->BindStorageBuffer(1, source->IndexBuffer());
+		set->BindStorageBuffer(2, job.palette);
+		set->BindStorageBuffer(3, target->VertexBuffer());
+		set->BindStorageBuffer(4, skin.triangles);
+		set->BindStorageBuffer(5, skin.attribs);
+		set->Apply(0);
+		sets.push_back(static_cast<VulkanDescriptorSet*>(set.get())->GetDescriptorSet());
+		if (!sets.back())
+			throw std::runtime_error("Skinning descriptor allocation failed");
+	}
+	if (!m_SkinPipeline)
+	{
+		PipelineDesc desc;
+		desc.isCompute = true;
+		desc.shader = RHIShader::CreateCompute("res/shaders/SkinMesh.shader");
+		desc.pushConstantSize = sizeof(glm::uvec4);
+		desc.descriptorSets = { m_SkinSets.front() };
+		m_SkinPipeline = RHIPipeline::Create(desc);
+	}
+	auto* pipeline = static_cast<VulkanPipeline*>(m_SkinPipeline.get());
+	if (!pipeline || !pipeline->GetPipeline())
+		throw std::runtime_error("Skinning compute pipeline unavailable");
+	VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+	barrier.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+	barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+	vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+		0, 1, &barrier, 0, nullptr, 0, nullptr);
+	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline->GetPipeline());
+	const auto layout = pipeline->GetPipelineLayout();
+	for (uint32_t stage = 0; stage < 2; ++stage)
+	{
+		if (stage == 1)
+		{
+			// All vertex writes must be visible before indexed triangle expansion.
+			barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+			vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+				0, 1, &barrier, 0, nullptr, 0, nullptr);
+		}
+		for (size_t i = 0; i < sets.size(); ++i)
+		{
+			const auto& job = skin.jobs[i];
+			const auto& range = geometry.blas[job.blasIndex];
+			const glm::uvec4 pc(job.source->GetVertexCount(), range.triangleCount, range.triangleOffset, stage);
+			vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &sets[i], 0, nullptr);
+			vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+			const uint32_t groups = (pc[stage] + 63) / 64;
+			const uint32_t rows = (groups + 65534) / 65535;
+			vkCmdDispatch(cmd, (groups + rows - 1) / rows, rows, 1);
+		}
+	}
+	barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_SHADER_READ_BIT;
+	vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT |
+		VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+		0, 1, &barrier, 0, nullptr, 0, nullptr);
+}
+
 bool VulkanRayTracingScene::Update(const BVHSceneData& g, const std::vector<uint64_t>& blasKeys,
-	const std::vector<BVHBLASHint>& hints, const std::vector<uint8_t>& materialMasks)
+	const std::vector<BVHBLASHint>& hints, const std::vector<uint8_t>& materialMasks, const RHISkinningBatch& skin)
 {
 	if (g.triangles.empty() || g.instances.empty())
 	{
@@ -289,6 +378,10 @@ bool VulkanRayTracingScene::Update(const BVHSceneData& g, const std::vector<uint
 	std::unordered_map<uint64_t, uint32_t> pending;   // key → builds 下标（同键只建一次）
 	try
 	{
+		std::unordered_set<uint32_t> skinned;
+		for (const auto& job : skin.jobs)
+			if (!skinned.insert(job.blasIndex).second)
+				throw std::runtime_error("Duplicate skinning job");
 		// ---- 1. 找出需要构建的 BLAS；顶点输入只含这些网格的平铺三角形 ----
 		VkDeviceSize vertexBytes = 0;
 		for (uint32_t mesh = 0; mesh < g.blas.size(); ++mesh)
@@ -320,9 +413,11 @@ bool VulkanRayTracingScene::Update(const BVHSceneData& g, const std::vector<uint
 		if (!builds.empty())
 		{
 			vertices = CreateDeviceBuffer(m_Device, m_PhysicalDevice, vertexBytes,
-				VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR, true);
+				VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR | VK_BUFFER_USAGE_TRANSFER_DST_BIT, true);
 			for (const BlasBuild& b : builds)
 			{
+				if (skinned.count(b.meshIndex))
+					continue;
 				const BVHBLASRange& r = g.blas[b.meshIndex];
 				std::memcpy(static_cast<char*>(vertices.mapped) + b.vertexOffset, g.triangles.data() + r.triangleOffset,
 					size_t(r.triangleCount) * sizeof(GPUBVHTriangle));
@@ -522,6 +617,28 @@ bool VulkanRayTracingScene::Update(const BVHSceneData& g, const std::vector<uint
 
 		VkMemoryBarrier barrier{};
 		barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+		if (!skin.jobs.empty())
+		{
+			RecordSkinning(cmd, g, skin);
+			stats.skinnedMeshes = static_cast<uint32_t>(skin.jobs.size());
+			std::vector<VkBufferCopy> copies;
+			for (const auto& b : builds)
+				if (skinned.count(b.meshIndex))
+				{
+					const auto& r = g.blas[b.meshIndex];
+					copies.push_back({ VkDeviceSize(r.triangleOffset) * sizeof(GPUBVHTriangle),
+						b.vertexOffset, VkDeviceSize(r.triangleCount) * sizeof(GPUBVHTriangle) });
+				}
+			if (!copies.empty())
+			{
+				vkCmdCopyBuffer(cmd, reinterpret_cast<VkBuffer>(skin.triangles->GetNativeID()), vertices.buffer,
+					static_cast<uint32_t>(copies.size()), copies.data());
+				barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+				barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR;
+				vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+					0, 1, &barrier, 0, nullptr, 0, nullptr);
+			}
+		}
 		if (!builds.empty())
 		{
 			// 原地 UPDATE 改写的 BLAS 可能正被之前提交的帧读取（同一队列）：先等这些读取结束
@@ -595,6 +712,8 @@ bool VulkanRayTracingScene::Update(const BVHSceneData& g, const std::vector<uint
 
 		for (const BlasBuild& b : builds)
 			++(b.updateFrom ? stats.blasRefitted : stats.blasBuilt);
+		for (size_t i = 0; i < skin.jobs.size(); ++i)
+			m_SkinSets[i]->Reset();
 		stats.instanceCount = instanceCount;
 		stats.triangleCount = g.stats.triangleCount;
 		stats.tlasBytes = tlasSizes.accelerationStructureSize;

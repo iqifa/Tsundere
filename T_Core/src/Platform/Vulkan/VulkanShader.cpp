@@ -23,7 +23,9 @@ VulkanShader::VulkanShader(const std::string& filepath, bool rayShadows, bool de
 
 void VulkanShader::Build(const std::string& filepath, bool rayShadows, bool denoise)
 {
-	CompiledShader compiled = CompileShaderFile(filepath, ShaderTarget::Vulkan, rayShadows, denoise);
+	const auto* vk = dynamic_cast<RHIVulkanContext*>(RHIContext::Get().get());
+	CompiledShader compiled = CompileShaderFile(filepath, ShaderTarget::Vulkan, rayShadows, denoise,
+		vk && vk->SupportsFragmentAtomics());
 	if (!compiled.Success)
 	{
 		Error_Core("Vulkan Shader[{0}] build failed", m_Name);

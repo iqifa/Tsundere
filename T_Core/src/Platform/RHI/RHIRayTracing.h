@@ -23,12 +23,29 @@
 
 struct BVHSceneData;
 struct BVHBLASHint;
+class RHIMesh;
+class RHIBuffer;
+
+// The same skinned vertices feed raster, ray-query primitive attributes and BLAS.
+// Only dirty poses need dispatch, except when the flat scene buffers are repacked.
+struct RHISkinningBatch
+{
+	struct Job
+	{
+		uint32_t blasIndex = 0;
+		Ref<RHIMesh> source, output;
+		Ref<RHIBuffer> palette;
+	};
+	std::vector<Job> jobs;
+	Ref<RHIBuffer> triangles, attribs;
+};
 
 struct RHIRayTracingBuildStats
 {
 	uint32_t blasCount = 0;          // 当前驻留的 BLAS 数
 	uint32_t blasBuilt = 0;          // 最近一次 Update 完整构建的 BLAS 数（0 = 只重建了 TLAS）
 	uint32_t blasRefitted = 0;       // 最近一次 Update 以 UPDATE 模式 refit 的 BLAS 数
+	uint32_t skinnedMeshes = 0;
 	uint32_t instanceCount = 0;
 	uint32_t triangleCount = 0;
 	uint64_t blasBytes = 0;
@@ -53,7 +70,8 @@ public:
 	// materialMasks 按材质索引指定实例可见性位，未提供时默认为 0xff。
 	// 阻塞到 GPU 构建完成。返回 false 时保留上一次成功的结果。
 	virtual bool Update(const BVHSceneData& flatGeometry, const std::vector<uint64_t>& blasKeys,
-		const std::vector<BVHBLASHint>& hints, const std::vector<uint8_t>& materialMasks = {}) = 0;
+		const std::vector<BVHBLASHint>& hints, const std::vector<uint8_t>& materialMasks = {},
+		const RHISkinningBatch& skin = {}) = 0;
 
 	// 丢弃全部缓存的 BLAS / TLAS。
 	virtual void Clear() = 0;

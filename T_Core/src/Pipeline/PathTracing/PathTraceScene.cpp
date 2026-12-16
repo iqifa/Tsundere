@@ -89,6 +89,14 @@ namespace PathTracing
 		out.metallic = glm::clamp(ReadFloat(FindParameter(material, { "u_Metallic", "metallic" }), 0.0f), 0.0f, 1.0f);
 		// All materials use the shared continuous metallic/roughness BSDF.
 		out.type = MaterialDiffuse; // reserved ABI field; no metallic threshold
+		// Reserved flags word carries the cutout threshold as float bits.
+		const float cutoff = glm::clamp(material->GetFloat("u_AlphaCutoff"), 0.0f, 1.0f);
+		if (cutoff > 0.0f)
+		{
+			std::memcpy(&out.flags, &cutoff, sizeof(cutoff));
+			if (const auto* p = material->GetParameter("u_BaseColor"))
+				if (const auto* v = p->Get<glm::vec4>()) out.baseColor.a = v->a;
+		}
 		if (const auto* p = material->GetParameter("u_Tiling"))
 			if (const auto* v = p->Get<glm::vec2>()) { out.tilingOffset.x = v->x; out.tilingOffset.y = v->y; }
 		if (const auto* p = material->GetParameter("u_Offset"))
@@ -225,12 +233,16 @@ bool PathTraceScene::UpdateGeometry(const Scene& scene, UpdateInfo& info)
 		(result.geometryChanged || result.instancesChanged || result.materialsPatched || masksChanged))
 	{
 		info.accelUpdated = true;
-		if (!m_RayTracing->Update(m_Geometry.GetData(), m_Geometry.GetBLASKeys(), m_Geometry.GetBLASHints(), masks))
+		if (!m_RayTracing->Update(m_Geometry.GetData(), m_Geometry.GetBLASKeys(),
+			m_Geometry.GetBLASHints(), masks, m_Geometry.GetSkinningBatch()))
 		{
 			m_Failed = true;
 			m_Status = "acceleration structure build failed";
 		}
+		else
+			m_Geometry.CommitSkinning();
 	}
+	m_HasTransparent = std::find(masks.begin(), masks.end(), 0xfe) != masks.end();
 	m_MaterialMasks = std::move(masks);
 	++m_GeometryRevision;
 	return true;
@@ -284,6 +296,8 @@ bool PathTraceScene::UpdateMaterials()
 		std::memcmp(materials.data(), m_Materials.data(), materials.size() * sizeof(GPUMaterial)) == 0;
 	if (same)
 		return !texturesSame;
+	m_HasCutout = std::any_of(materials.begin(), materials.end(),
+		[](const GPUMaterial& m) { return m.flags != 0u; });
 	m_Materials = std::move(materials);
 	UploadArray(m_MaterialBuffer, m_MaterialCapacity, m_Materials);
 	return true;
@@ -301,6 +315,7 @@ bool PathTraceScene::UpdateLights(const Scene& scene)
 		return false;
 	m_Lights = std::move(lights);
 	UploadArray(m_LightBuffer, m_LightCapacity, m_Lights);
+	++m_LightRevision;
 	return true;
 }
 
@@ -388,6 +403,8 @@ bool PathTraceScene::Update(const Scene& scene, bool shadowsOnly)
 	}
 
 	if (changed) ++m_LightingRevision;
+	if (info.materialsUploaded || info.lightsUploaded || info.geometry.materialsPatched)
+		++m_ShadingRevision;
 	info.resetAccumulation = changed;
 	info.cpuMilliseconds = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count();
 	m_LastUpdate = info;

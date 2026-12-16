@@ -32,6 +32,7 @@
 #include "Scene/Modle.h"
 #include "Panels/MeshFilePath.h"
 #include "Platform/RHI/RHIBuffer.h"
+#include "Platform/RHI/RHIRayTracing.h"
 #include "Core/Material.h"
 #include <atomic>
 #include <memory>
@@ -43,7 +44,7 @@ struct BVHIncrementalResult
 	bool geometryChanged = false;   // BLAS 集合 / 内容变了：BLAS 与三角形 buffer 重传，TLAS 重建
 	bool instancesChanged = false;  // 实例列表或变换变了：TLAS + 实例 buffer 重建
 	bool materialsPatched = false;  // 只有 materialIndex 变了：实例 buffer 原地修补
-	bool geometryPatched = false;   // geometryChanged 的子情况：只有 refit，几何 buffer 只覆盖被 refit 的区段
+	bool geometryPatched = false;   // 复用布局，原地覆盖 refit 或仅更新姿态的区段
 	bool uploadFailed = false;
 	uint32_t blasBuilt = 0;         // 本次完整构建的 BLAS 片段数（新网格 / 拓扑变了 / refit 超限）
 	uint32_t blasRefitted = 0;      // 本次 refit 的 BLAS 片段数（几何变了、拓扑没变）
@@ -71,8 +72,16 @@ public:
 	// 与 GetData().blas[] 一一对应的缓存键。片段每（重新）构建一次就分配新值，
 	// 硬件后端可以直接拿它做 BLAS 缓存键：键不变 = 三角形内容不变。
 	const std::vector<uint64_t>& GetBLASKeys() const { return m_BLASKeys; }
+	// Stable across refits and same-primitive rebuilds. Shading caches can
+	// keep barycentric anchors even when the hardware BLAS must be replaced.
+	uint64_t GetPrimitiveLayoutKey(size_t slot) const
+	{
+		return slot < m_BLASOrder.size() ? m_BLASCache.at(m_BLASOrder[slot]).layoutKey : 0;
+	}
 	// 与 GetBLASKeys() 一一对应：最近一次 UpdateIncremental 里哪些槽位是 refit 来的、哪些网格是动态的。
 	const std::vector<BVHBLASHint>& GetBLASHints() const { return m_BLASHints; }
+	const RHISkinningBatch& GetSkinningBatch() const { return m_Skinning; }
+	void CommitSkinning();
 
 	// ---- 整体重建：阶段 1（主线程）----
 	// 遍历 Transform + MeshRender，按 Mesh 去重拷贝几何，记录每个实例的变换。
@@ -134,9 +143,15 @@ private:
 	{
 		uint64_t revision = 0;   // Mesh::GeometryRevision
 		uint64_t key = 0;        // 每次构建 / refit 唯一
+		uint64_t layoutKey = 0;
 		uint64_t refitFrom = 0;  // 本次 UpdateIncremental 由旧键 refit 而来；否则 0
 		bool dynamic = false;    // 几何改过（首次构建之后）
 		bool used = false;
+		uint64_t poseRevision = 0;
+		bool poseRebuilt = false;
+		Ref<SkinPose::Part> gpuPart;
+		Ref<RHIMesh> source;
+		Ref<RHIBuffer> palette;
 		BVHMeshBLAS piece;
 	};
 
@@ -155,6 +170,7 @@ private:
 	std::vector<uint64_t> m_BLASOrder;                      // 拼接顺序（GeometryId），= m_Data.blas[] 顺序
 	std::vector<uint64_t> m_BLASKeys;
 	std::vector<BVHBLASHint> m_BLASHints;
+	RHISkinningBatch m_Skinning;
 	std::vector<uint32_t> m_PatchedSlots;                   // 本次原地覆盖的 blas[] 下标
 	std::vector<BVHInstanceInput> m_LastInstances;
 	uint64_t m_NextBLASKey = 1;

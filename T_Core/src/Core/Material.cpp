@@ -403,7 +403,8 @@ void Material::InitializeParametersFromShader()
 			// Keep tint and tiling neutral. UV offsets and emissive strength
 			// start at zero so a new material shows its texture under scene lighting.
 			case MaterialParameter::Type::Float:
-				m_Parameters[member.Name] = MaterialParameter((member.Name == "u_EmissiveStrength" || member.Name == "u_Metallic") ? 0.0f : 0.5f);
+				m_Parameters[member.Name] = MaterialParameter((member.Name == "u_EmissiveStrength" ||
+					member.Name == "u_Metallic" || member.Name == "u_AlphaCutoff") ? 0.0f : 0.5f);
 				break;
 			case MaterialParameter::Type::Vec2:
 				m_Parameters[member.Name] = MaterialParameter(glm::vec2(member.Name == "u_Offset" ? 0.0f : 1.0f));

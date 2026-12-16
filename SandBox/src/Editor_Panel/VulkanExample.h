@@ -12,6 +12,8 @@
 #include <Scene/LightmapBake.h>
 #include <chrono>
 
+class SurfelGIPass;
+
 class VulkanExampleLayer :public BasePanel {
 public:
 	VulkanExampleLayer(Ref<Scene>scene, std::string name = "Example");
@@ -91,6 +93,13 @@ private:
 	uint32_t m_GraphBuiltHeight = 0;
 	bool m_GraphDirty = true;
 	bool m_RayShadows = true;
+	bool m_SurfelGIEnabled = false;
+	bool m_SurfelMultiBounce = true;
+	bool m_SurfelRayGuiding = true;
+	bool m_SurfelLightcuts = false;
+	int m_SurfelLightcutSize = 4;
+	int m_SurfelRayBudget = 32768;
+	Ref<SurfelGIPass> m_SurfelGI;
 	bool m_DenoiseShadows = true;
 	uint64_t m_SceneRevision = 0;
 	uint64_t m_AttemptedSkyboxAsset = 0;
@@ -107,6 +116,7 @@ private:
 	Ref<RHIShader> m_PostProcessShader;
     Ref<RHIShader> m_ViewportPreviewShader;
     Ref<ViewportPreviewPass> m_ViewportConvertPass;
+    int m_SurfelDiskStride = 8;
     int m_ViewportOutput = 0, m_ViewportFormat = 4, m_ViewportChannel = 0;
     glm::vec2 m_ViewportRange{0.0f, 1.0f};
     std::string m_ViewportRequestedSource;

@@ -19,6 +19,7 @@ void main()
 #endif
 
 #define TS_GBUFFER_READ
+#define TS_DEFERRED_SURFEL_GI
 #include "include/DeferredShading.glsl"
 layout(binding = 20) uniform sampler2D u_ShadowMap;
 #include "include/DirectionalCSM.glsl"
@@ -83,9 +84,10 @@ void main()
     float screenAO = texture(u_SSAO, v_TexCoord).r;
     float combinedAO = g.ao * screenAO;
     vec3 aoFactor = u_Ambient.w > 0.5 ? GTAOMultiBounce(combinedAO, g.baseColor) : vec3(combinedAO);
+    vec4 surfel = DeferredSurfelIrradiance(pixel, u_ViewPos.w > 0.0);
     vec3 indirect = u_IBLParams.x > 0.0
-        ? EvaluateIBL(surf, g.roughness, u_IBLPrefilter, u_IBLIrradiance, u_IBLBrdfLUT, u_IBLParams, aoFactor, combinedAO)
-        : EvaluateAmbient(surf, u_Ambient.rgb) * aoFactor;
+        ? EvaluateIBL(surf, g.roughness, u_IBLPrefilter, u_IBLIrradiance, u_IBLBrdfLUT, u_IBLParams, aoFactor, combinedAO, surfel)
+        : mix(EvaluateAmbient(surf, u_Ambient.rgb) * aoFactor, surf.diffuseColor * surfel.rgb * aoFactor, surfel.a);
     vec3 result = g.emissive + indirect;
     int count = min(int(u_LightCounts + 0.5), lights.length());
     for (int i = 0; i < count; ++i)

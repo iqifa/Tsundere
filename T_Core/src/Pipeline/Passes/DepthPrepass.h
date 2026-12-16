@@ -89,7 +89,9 @@ public:
 			desc.shader = m_Shader;
 			desc.vertexLayout = m_VertexLayout;
 			desc.topology = PrimitiveTopology::Triangles;
-			desc.cullMode = CullMode::None;
+			// Match opaque geometry and G-buffer draws. A culled back face
+			// must not occlude the surface that will actually be shaded.
+			desc.cullMode = CullMode::Back;
 			desc.depthTest = true;
 			desc.depthWrite = true;
 			desc.depthOp = CompareOp::Less;
@@ -129,6 +131,9 @@ public:
 				const auto& reflection = material->GetShader()->GetReflection();
 				if (reflection.Transparent)
 					return;
+				if (m_Deferred && reflection.RenderPass == MaterialRenderPass::GBuffer &&
+					material->GetFloat("u_AlphaCutoff") > 0.0f)
+					return; // G-buffer performs the coverage test and writes the surviving depth.
 				if (!m_Deferred && reflection.RenderPass == MaterialRenderPass::GBuffer)
 					return;
 				PushDrawModel(cmd, model, previous);

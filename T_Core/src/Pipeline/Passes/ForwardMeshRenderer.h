@@ -21,6 +21,8 @@ public:
 		Ref<RHITextureCube> iblIrradiance;
 		RHITexture2D* iblBrdfLUT = nullptr;
 		RHITexture2D* localShadow = nullptr;
+		RHITexture2D* surfelProbes = nullptr;
+		Ref<RHIBuffer> surfelFeedback;
 	};
 
 	explicit ForwardMeshRenderer(bool gbuffer = false) : m_GBuffer(gbuffer)
@@ -190,6 +192,27 @@ public:
 		mesh.Draw(cmd);
 	}
 
+	// The first draw after an asynchronous import can be the G-buffer itself
+	// when the inspector is closed and the depth prepass is disabled.
+	static void EnsureMaterialSlots(Component::MeshRender& renderer, size_t count)
+	{
+		auto& slots = renderer.materials;
+		const size_t oldCount = slots.size();
+		if (oldCount < count)
+			slots.resize(count);
+		bool changed = false;
+		for (size_t i = 0; i < count; ++i)
+		{
+			if (slots[i])
+				continue;
+			slots[i] = oldCount && slots[0] && slots[0]->GetName() != "ModelPreview"
+				? slots[0] : Engine::MaterialLibrary::CreateModelDefault(static_cast<int>(i));
+			changed = true;
+		}
+		if (changed)
+			SceneChanges::NotifyMaterialAssignment();
+	}
+
 	template<typename Visitor>
 	static bool VisitReadyMeshes(Scene& scene, const RGFrameData& frameData, Visitor&& visit)
 	{
@@ -202,24 +225,7 @@ public:
 			if (!model || model->meshes.empty())
 				continue;
 
-			// Populate defaults after asynchronous model loading, even with the inspector closed.
-			const size_t oldCount = renderer.materials.size();
-			bool slotsChanged = false;
-			if (oldCount < model->meshes.size())
-			{
-				renderer.materials.resize(model->meshes.size());
-				slotsChanged = true;
-			}
-			for (size_t i = 0; i < model->meshes.size(); ++i)
-				if (!renderer.materials[i])
-				{
-					renderer.materials[i] = oldCount && renderer.materials[0]
-						&& renderer.materials[0]->GetName() != "ModelPreview"
-						? renderer.materials[0] : Engine::MaterialLibrary::CreateModelDefault(static_cast<int>(i));
-					slotsChanged = true;
-				}
-			if (slotsChanged)
-				SceneChanges::NotifyMaterialAssignment();
+			EnsureMaterialSlots(renderer, model->meshes.size());
 
 			const glm::mat4 current = transform.GetTransform();
 			const glm::mat4 previous = frameData.PreviousModel(id, current);
@@ -229,10 +235,9 @@ public:
 				if (!mesh.Active || !mesh.IsGPUReady())
 					continue;
 				hadReadyMesh = true;
-				const auto& material = i < renderer.materials.size()
-					? renderer.materials[i] : renderer.materials[0];
+				const auto& material = renderer.materials[i];
 				if (material && material->GetShader())
-					visit(mesh.gpuMesh, material, current, previous);
+					visit(renderer.DrawMesh(i, mesh), material, current, previous);
 			}
 		}
 		return hadReadyMesh;
@@ -288,6 +293,9 @@ private:
         const ShaderBlock* push = reflection.PushConstants.empty() ? nullptr : &reflection.PushConstants[0];
 		const bool validStorage = std::all_of(reflection.StorageBlocks.begin(), reflection.StorageBlocks.end(),
 			[&](const ShaderBlock& block) {
+				if (!m_GBuffer && reflection.Transparent && block.Set == 0 && block.Binding == 28 &&
+					block.Name == "SurfelProbeUsage" && !reflection.FindUniformBlock(28))
+					return block.Members.size() == 1 && block.Members[0].ArrayStride == sizeof(uint32_t);
 				return !m_GBuffer && block.Set == 0 && block.Binding == 4 && block.Name == "ForwardLocalLights" &&
 					!reflection.FindUniformBlock(4) && block.Members.size() == 1 &&
 					block.Members[0].Offset == 0 && block.Members[0].ArrayStride == sizeof(LocalLightData);
@@ -366,6 +374,10 @@ private:
 		if (m_GBuffer)
 		{
 			// Encode per-material shading complexity in low Stencil bits:
+			// Alpha-tested draws skip the opaque depth prepass.
+			if (const auto* material = reflection.FindUniformBlock(3))
+				for (const auto& member : material->Members)
+					if (member.Name == "u_AlphaCutoff") desc.depthWrite = true;
 			// 0x00 = Unlit/Sky, 0x01 = Simple Lit, 0x03 = Complex Lit.
 			uint32_t stencilRef = 0x01;
 			if (reflection.ShadingModel == DeferredShadingModel::Unlit)
@@ -406,7 +418,7 @@ private:
 		return entry.buffer;
 	}
 
-    void BindDeclaredFrameDescriptors(ShaderState& state) const
+    void BindDeclaredFrameDescriptors(ShaderState& state)
     {
         const auto& reflection = state.shader->GetReflection();
         if (m_ShadowTLAS && !reflection.AccelerationStructures.empty())
@@ -417,6 +429,14 @@ private:
         if (reflection.FindUniformBlock(1)) state.descriptors->BindUniformBuffer(1, m_FrameUBO);
         if (reflection.FindUniformBlock(2)) state.descriptors->BindUniformBuffer(2, m_CameraUBO);
         if (reflection.FindStorageBlock(4)) state.descriptors->BindStorageBuffer(4, m_LocalLights);
+        if (reflection.FindStorageBlock(28))
+        {
+            // A 1x1 texture disables probe lookups. Keep the mandatory
+            // writable descriptor separate from read-only light storage.
+            if (!m_EmptyFeedback)
+                m_EmptyFeedback = RHIBuffer::Create({sizeof(uint32_t), BufferUsage::Storage, false, nullptr});
+            state.descriptors->BindStorageBuffer(28, m_EmptyFeedback);
+        }
         if (m_LocalShadowUBO && reflection.FindUniformBlock(7)) state.descriptors->BindUniformBuffer(7, m_LocalShadowUBO);
     }
 
@@ -425,6 +445,8 @@ private:
 	{
 		state.descriptors->Reset();
 		BindDeclaredFrameDescriptors(state);
+		if (textures.surfelFeedback && state.shader->GetReflection().FindStorageBlock(28))
+			state.descriptors->BindStorageBuffer(28, textures.surfelFeedback);
 		if (m_GBuffer)
 			for (const auto& image : state.shader->GetReflection().SampledImages)
 				if (state.shader->GetReflection().FindUniformBlock(1) &&
@@ -452,6 +474,8 @@ private:
 				texture = textures.opaqueColor;
 			else if (image.Name == "u_OpaqueDepth")
 				texture = textures.opaqueDepth;
+			else if (image.Name == "u_SurfelProbes")
+				texture = textures.surfelProbes ? textures.surfelProbes : m_DefaultTex.get();
 			else if (image.Name == "u_AO")
 				texture = textures.ao;
 			else if (image.Name == "u_IBLBrdfLUT")
@@ -493,6 +517,7 @@ private:
 	Ref<RHIBuffer> m_LocalShadowUBO;
 	Ref<RHIBuffer> m_NormalMapUBO;
 	Ref<RHIBuffer> m_LocalLights;
+	Ref<RHIBuffer> m_EmptyFeedback;
 	Ref<RHITexture2D> m_DefaultTex;
 	Ref<RHITextureCube> m_DefaultCube;
 	bool m_DefaultCubePrepared = false;

@@ -262,6 +262,10 @@ VulkanPipeline::VulkanPipeline(const PipelineDesc& desc) : m_Desc(desc)
 	for (const VertexAttribute& attribute :
 		desc.vertexLayout.attributes)
 	{
+		// Compute skinning already consumed the bone IDs and weights.
+		// Custom vertex shaders can still request them at locations 5/6.
+		if (!vulkan_shader->GetReflection().UsesVertexInput(attribute.location))
+			continue;
 		VkVertexInputAttributeDescription vkAttribute{};
 		vkAttribute.location = attribute.location;
 		vkAttribute.binding = attribute.binding;
@@ -276,7 +280,7 @@ VulkanPipeline::VulkanPipeline(const PipelineDesc& desc) : m_Desc(desc)
 	vertexInputInfo.sType =
 		VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
 
-	if (!desc.vertexLayout.attributes.empty())
+	if (!attributeDescriptions.empty())
 	{
 		vertexInputInfo.vertexBindingDescriptionCount = 1;
 		vertexInputInfo.pVertexBindingDescriptions =

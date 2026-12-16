@@ -136,9 +136,11 @@ vec4 SampleHistoryCatmullRom(sampler2D tex, vec2 uv, vec2 texSize)
 void main()
 {
     ivec2 size = textureSize(u_DepthTex, 0);
-    ivec2 pixel = clamp(ivec2(gl_FragCoord.xy), ivec2(0), size - 1);
-
-    // Point-sample depth directly at the pixel grid (no jittered texel jumping).
+    // Keep ordinary subpixel jitter on the output grid. If the input shifts
+    // by a whole texel, move color, depth and velocity together so post-TAA
+    // transparent receivers test the same silhouette they refract.
+    ivec2 offset = ivec2(floor(u_CurrentJitter * vec2(size) + 0.5));
+    ivec2 pixel = clamp(ivec2(gl_FragCoord.xy) + offset, ivec2(0), size - 1);
     gl_FragDepth = texelFetch(u_DepthTex, pixel, 0).r;
 
     float closestDepth;
