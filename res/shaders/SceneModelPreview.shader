@@ -1,6 +1,8 @@
-#render_pass forward
 #shader vertex
 #version 430 core
+
+// Use the same pass routing as MaterialTest. Deferred packs u_BaseColor into
+// the built-in G-buffer. Forward renders with the two stages in this file.
 
 layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec3 aNormal;

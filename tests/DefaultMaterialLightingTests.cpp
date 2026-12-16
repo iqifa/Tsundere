@@ -88,6 +88,10 @@ try {
     const float base[]={0.4f,0.2f,0.1f,1}; upload(1,3,base,sizeof(base));
     GLuint fbo; glGenFramebuffers(1,&fbo); glBindFramebuffer(GL_FRAMEBUFFER,fbo);
     GLuint color=Texture(GL_RGBA32F,16,16), velocity=Texture(GL_RG16F,16,16,GL_RG);
+    // Match the renderer's unoccluded fallback for the preview shader's u_AO.
+    glActiveTexture(GL_TEXTURE0+16);
+    const float unoccluded=1.0f;
+    GLuint ao=Texture(GL_R32F,1,1,GL_RED,&unoccluded);
     glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,color,0);
     glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT1,GL_TEXTURE_2D,velocity,0);
     GLenum outputs[]={GL_COLOR_ATTACHMENT0,GL_COLOR_ATTACHMENT1}; glDrawBuffers(2,outputs);
@@ -116,6 +120,13 @@ try {
         Require(std::abs(ambient[c]-base[c]*0.25f)<0.001f,"Scene ambient ignored");
     }
     Require(red[0]>0 && red[1]==0 && red[2]==0,"Scene light color ignored");
+    const float halfOccluded=0.5f;
+    glTexSubImage2D(GL_TEXTURE_2D,0,0,0,1,1,GL_RED,GL_FLOAT,&halfOccluded);
+    auto shaded=render(1,-1,0.25f);
+    for(int c=0;c<3;++c)
+        Require(std::abs(shaded[c]-(lit[c]+ambient[c]*halfOccluded))<0.001f,"AO must attenuate only the ambient term");
+    glTexSubImage2D(GL_TEXTURE_2D,0,0,0,1,1,GL_RED,GL_FLOAT,&unoccluded);
+    glActiveTexture(GL_TEXTURE0);
     // Pixel (8,8) maps to world (0.0625,0.0625,0) with the identity camera.
     std::vector<float> lamp={0,0,-1,0, 1,0.5f,0.25f,2, 0.0625f,0.0625f,1,1, 5,1,15,30};
     uploadLights(lamp); auto point=render(0,-1,0);
@@ -172,7 +183,7 @@ try {
     uploadLights({}); Require(render(0,-1,0)[0]==0,"Removed area left lighting");
     glDeleteBuffers(1,&lightBuffer);
     glDeleteBuffers(3,buffers); glDeleteBuffers(1,&vbo); glDeleteVertexArrays(1,&vao);
-    glDeleteTextures(1,&color); glDeleteTextures(1,&velocity); glDeleteFramebuffers(1,&fbo); glDeleteProgram(program);
+    glDeleteTextures(1,&ao); glDeleteTextures(1,&color); glDeleteTextures(1,&velocity); glDeleteFramebuffers(1,&fbo); glDeleteProgram(program);
     glfwDestroyWindow(window); glfwTerminate();
     std::cout << "PASS: GL/Vulkan compile; all four light types, rectangle/disk, size/direction/distance/intensity, mixed lights, removal\n";
     return 0;

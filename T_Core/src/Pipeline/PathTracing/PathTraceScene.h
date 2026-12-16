@@ -138,6 +138,8 @@ public:
 	};
 	const std::vector<BaseColorSource>& GetBaseColorSources() const { return m_BaseColorSources; }
 	uint32_t GetLightCount() const { return static_cast<uint32_t>(m_Lights.size()); }
+	const std::vector<PathTracing::GPULight>& GetLights() const { return m_Lights; }
+	uint64_t GetLightRevision() const { return m_LightRevision; }
 	uint32_t GetMaterialCount() const { return static_cast<uint32_t>(m_Materials.size()); }
 
 	// 开发期漏标校验（仅 ENABLE_PT_DIRTY_VALIDATION 构建生效）。interval = 每几帧检查一次。
@@ -161,6 +163,14 @@ public:
 
 	// 统计（UI 显示）
 	uint64_t GetLightingRevision() const { return m_LightingRevision; }
+	// Unlike the path tracer's accumulation key, this excludes mesh motion.
+	uint64_t GetShadingRevision() const { return m_ShadingRevision; }
+	bool HasTransparentMaterials() const { return m_HasTransparent; }
+	bool IsOpaqueRayTarget(uint32_t materialIndex) const
+	{
+		return materialIndex >= m_MaterialMasks.size() || (m_MaterialMasks[materialIndex] & 1u) != 0;
+	}
+	bool HasCutoutMaterials() const { return m_HasCutout; }
 	uint64_t GetGeometryRevision() const { return m_GeometryRevision; }
 	float GetLastGatherMilliseconds() const { return m_LastUpdate.cpuMilliseconds; }
 	const UpdateInfo& GetLastUpdate() const { return m_LastUpdate; }
@@ -205,6 +215,9 @@ private:
 
 	uint64_t m_GeometryRevision = 0;
 	uint64_t m_LightingRevision = 0;
+	uint64_t m_LightRevision = 0;
+	uint64_t m_ShadingRevision = 0;
+	bool m_HasTransparent = false, m_HasCutout = false;
 	std::vector<uint8_t> m_MaterialMasks;
 	UpdateInfo m_LastUpdate;
 	std::string m_Status;

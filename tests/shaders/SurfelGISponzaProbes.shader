@@ -10,24 +10,62 @@ layout(std140, binding = 3) uniform ProbeFrame
 {
     mat4 u_ViewProj;
     mat4 u_InvViewProj;
-    uvec4 u_Config; // count, grid width, grid height, capture on-screen positions
+    uvec4 u_Config; // count, grid width, optional GI frame for pool stats, mode (follow, capture, bin stats)
 };
 
-struct Probe { vec4 position; vec4 normal; vec4 irradiance; };
+struct Probe { vec4 position; vec4 normal; vec4 irradiance; uvec4 pool; };
 layout(std430, binding = 4) readonly buffer Anchors { Probe u_Anchors[]; };
 layout(std430, binding = 5) writeonly buffer Results { Probe u_Results[]; };
+layout(std430, binding = 6) readonly buffer Bins { uint binCounts[65536]; };
+const uint Capacity = 32768u;
+layout(std430, binding = 7) readonly buffer Work
+{
+    uint freeCount, spawned, requested, touched;
+    uint slots[Capacity], lastUsed[Capacity], lastScreen[Capacity];
+    uvec2 requests[Capacity];
+    uint reach[2 * Capacity];
+};
+layout(std430, binding = 8) readonly buffer DispatchArgs { uvec4 args[5]; };
+shared uvec4 bins[64];
+
+// The production GPU timers have already stopped. Read every spatial and
+// directional bin, including inactive entries, into 64 small partial sums.
+void CountRays()
+{
+    uint lane = gl_LocalInvocationIndex;
+    uvec4 stats = uvec4(0);
+    for (uint i = gl_GlobalInvocationID.x; i < 65536u; i += 4096u)
+    {
+        uint n = binCounts[i];
+        stats += uvec4(n, uint(n > 0u), uint(n == 1u), n >= 8u ? n : 0u);
+    }
+    bins[lane] = stats;
+    barrier();
+    for (uint step = 32u; step > 0u; step >>= 1u)
+    {
+        if (lane < step) bins[lane] += bins[lane + step];
+        barrier();
+    }
+    if (lane == 0u)
+        u_Results[gl_WorkGroupID.x] = Probe(vec4(bins[0]), vec4(requested, touched, args[4].w, args[3].x), vec4(0), uvec4(0));
+}
 
 void main()
 {
+    if (u_Config.w == 2u)
+    {
+        CountRays();
+        return;
+    }
     uint index = gl_GlobalInvocationID.x;
     if (index >= u_Config.x)
         return;
 
-    Probe result = Probe(vec4(0), vec4(0), vec4(0));
+    Probe result = Probe(vec4(0), vec4(0), vec4(0), uvec4(0));
     ivec2 size = textureSize(u_Depth, 0);
     vec2 uv;
     if (u_Config.w != 0u)
-        uv = (vec2(index % u_Config.y, index / u_Config.y) + 0.5) / vec2(u_Config.yz);
+        uv = (vec2(index % u_Config.y, index / u_Config.y) + 0.5) / vec2(u_Config.y, u_Config.x / u_Config.y);
     else
     {
         Probe anchor = u_Anchors[index];
@@ -53,6 +91,22 @@ void main()
             result.position = vec4(p, 1);
             result.normal = vec4(normal, 0);
             result.irradiance = texelFetch(u_Irradiance, pixel, 0);
+        }
+    }
+    // In the resolution sweep count only off-screen records that were
+    // actually hit by a path with a fresh source in this frame. Plain
+    // filter neighbors and stale entries in the other bank do not count.
+    uint frame = u_Config.z;
+    if (frame > 0u)
+    {
+        result.pool = uvec4(args[4].w, freeCount, spawned, 0u);
+        for (uint i = index; i < args[4].w; i += u_Config.x)
+        {
+            uint id = slots[i];
+            uint origin = reach[(frame & 1u) * Capacity + id];
+            if (frame - lastScreen[id] > 8u && lastUsed[id] == frame &&
+                origin != 0u && frame - origin <= 8u)
+                ++result.pool.w;
         }
     }
     u_Results[index] = result;

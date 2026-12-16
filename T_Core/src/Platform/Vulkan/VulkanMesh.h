@@ -20,6 +20,8 @@ public:
 
     uint32_t GetIndexCount() const override { return m_IndexCount; }
     uint32_t GetVertexCount() const override { return m_VertexCount; }
+    const Ref<RHIBuffer>& VertexBuffer() const { return m_VertexBuffer; }
+    const Ref<RHIBuffer>& IndexBuffer() const { return m_IndexBuffer; }
 
 private:
     Ref<RHIBuffer> m_VertexBuffer;

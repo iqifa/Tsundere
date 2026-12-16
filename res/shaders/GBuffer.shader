@@ -79,7 +79,7 @@ layout(std140, binding = 3) uniform MaterialParams
     float u_Metallic;           // metal fraction [0,1]
     float u_EmissiveStrength;
     int   u_CheckerMode;
-    int   _matpad1[3];
+    float u_AlphaCutoff;
 };
 
 layout(binding = 10) uniform sampler2D texture_diffuse1;
@@ -107,7 +107,10 @@ void main()
     GBufferSurface surface = DefaultGBufferSurface();
     surface.normal = normal;
     surface.shadingModel = TS_SHADING_MODEL;
-    surface.baseColor = MaterialSampleBaseColor(texture_diffuse1, uv, _matpadBaseColorFlags).rgb * u_BaseColor.rgb;
+    vec4 base = MaterialSampleBaseColor(texture_diffuse1, uv, _matpadBaseColorFlags) * u_BaseColor;
+    if (u_AlphaCutoff > 0.0 && base.a < clamp(u_AlphaCutoff, 0.0, 1.0))
+        discard;
+    surface.baseColor = base.rgb;
     surface.metallic = u_Metallic;
     surface.roughness = u_Roughness;
     surface.emissive = u_EmissiveColor * u_EmissiveStrength;

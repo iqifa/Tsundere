@@ -42,6 +42,7 @@ public:
     uint32_t GetImageCount() const override { return static_cast<uint32_t>(m_SwapchainImages.size()); }
     uint64_t GetSwapchainGeneration() const override { return m_SwapchainGeneration; }
     bool SupportsDynamicRendering() const override { return m_DynamicRenderingSupported; }
+    bool SupportsFragmentAtomics() const override { return m_FragmentAtomics; }
     bool SupportsRayQuery() const override { return m_RayQuerySupported; }
     const char* GetRayQueryStatus() const override { return m_RayQueryStatus.c_str(); }
 
@@ -56,6 +57,7 @@ private:
     bool m_PresentPassRecorded = false;
     bool m_FramebufferResized = false;
     bool m_DynamicRenderingSupported = false;
+    bool m_FragmentAtomics = false;
     bool m_RayQuerySupported = false;
     std::string m_RayQueryStatus = "not queried";
     uint64_t m_SwapchainGeneration = 0;

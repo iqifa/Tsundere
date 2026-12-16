@@ -221,13 +221,14 @@ public:
 		m_MaterialRenderer.UploadFrame(*m_Scene, *m_FrameData, shadowTex);
 		for (auto [entityID, transform, meshrender] : m_Scene->m_Registry.view<Component::Transform, Component::MeshRender>().each())
 		{
-			if (!m_Scene->IsActive(entityID) || meshrender.ModelPath.empty() || meshrender.materials.empty())
+			if (!m_Scene->IsActive(entityID) || meshrender.ModelPath.empty())
 				continue;
 
 			Ref<Model> model = My_map::GetModel(meshrender.ModelPath);
 			if (!model || model->meshes.empty())
 				continue;
 
+			ForwardMeshRenderer::EnsureMaterialSlots(meshrender, model->meshes.size());
 			glm::mat4 modelMat = transform.GetTransform();
 			const glm::mat4 prevModel = m_FrameData->PreviousModel(entityID, modelMat);
 
@@ -238,9 +239,7 @@ public:
 					continue;
 				hadReadyMesh = true;
 
-				Ref<Engine::Material> mat = i < meshrender.materials.size()
-					? meshrender.materials[i]
-					: meshrender.materials[0];
+				const auto& mat = meshrender.materials[i];
 				if (mat && mat->GetShader())
 				{
 					const auto& reflection = mat->GetShader()->GetReflection();
@@ -250,7 +249,7 @@ public:
 					{
 						if (m_FrameData && IsComplexShadingModel(reflection.ShadingModel))
 							m_FrameData->HasComplexGBufferPixels = true;
-						m_MaterialRenderer.Draw(cmd, *mesh.gpuMesh, mat, modelMat, prevModel, { shadowTex });
+						m_MaterialRenderer.Draw(cmd, *meshrender.DrawMesh(i, mesh), mat, modelMat, prevModel, { shadowTex });
 						continue;
 					}
 				}
@@ -283,7 +282,7 @@ public:
 				cmd.BindDescriptorSet(m_GbufferDescriptSet, 0);
 				PushDrawModel(cmd, modelMat, prevModel);
 
-				mesh.gpuMesh->Draw(cmd);
+				meshrender.DrawMesh(i, mesh)->Draw(cmd);
 			}
 		}
 	

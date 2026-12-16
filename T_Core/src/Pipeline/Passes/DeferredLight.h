@@ -1165,6 +1165,7 @@ public:
 	void BeforeRender(RenderGraphContext& context) override
 	{
 		auto& cmd = context.GetCmd();
+		// Forward-only shaders can declare IBL samplers even without a sky.
 		m_Renderer.PrepareDefaultCube(cmd);
 		if (currentcamera && currentcamera->skybox && currentcamera->skybox->m_Cmp && m_FrameData)
 		{

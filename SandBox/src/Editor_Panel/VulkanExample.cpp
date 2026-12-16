@@ -27,7 +27,16 @@ namespace
 {
     constexpr int SurfelDiskPreview = 11;
     constexpr const char* PreviewLabels[] = {"Final color", "Scene color (before post)", "World normal + model",
-        "Base color + AO", "Metallic / roughness", "Velocity", "Emissive", "Depth", "SSAO", "GTAO", "Surfel GI (irradiance)", "Surfel disks"};
+        "Base color + AO", "Metallic / roughness", "Velocity", "Emissive", "Depth", "SSAO", "GTAO",
+        "Surfel GI (irradiance)", "Surfel disks", "Surfel cell occupancy", "Surfel ray count", "Surfel guide weight",
+        "Surfel relative noise"};
+    constexpr const char* HeatmapLegends[] = {
+        "Blue 0 / teal 16 / gold 48 / red 128+ entries per cell",
+        "Blue 0 / teal 1 / gold 2 / red 8+ rays allocated per disk",
+        "Blue 0% / teal 12.5% / gold 25% / red 50% guide weight",
+        "Blue 0 / teal 0.25 / gold 0.75 / red 1.8+ relative standard deviation for next frame"};
+    static_assert(IM_ARRAYSIZE(PreviewLabels) == SurfelDiskPreview + 1 + IM_ARRAYSIZE(HeatmapLegends));
+    static_assert(IM_ARRAYSIZE(HeatmapLegends) == static_cast<int>(SurfelGIPass::DebugView::Noise));
     constexpr const char* PreviewFormats[] = {"RGBA8 UNORM", "R8 UNORM", "R16F", "RG16F", "RGBA16F", "RGBA32F"};
     constexpr Format PreviewFormatValues[] = {Format::RGBA8_UNORM, Format::R8_UNORM, Format::R16F,
         Format::RG16F, Format::RGBA16F, Format::RGBA32F};
@@ -397,6 +406,11 @@ void VulkanExampleLayer::DrawViewportPreviewControls()
 			ImGui::SliderInt("##DiskDisplayStride", &m_SurfelDiskStride, 1, 32);
 			ImGui::SetItemTooltip("1 shows every visible disk. Higher values reveal overlapping disks by showing a stable subset.");
 		}
+		else if (m_ViewportOutput > SurfelDiskPreview)
+		{
+			field("Heatmap");
+			ImGui::TextWrapped("%s", HeatmapLegends[m_ViewportOutput - SurfelDiskPreview - 1]);
+		}
 		field("Display range");
 		changed |= ImGui::DragFloat2("##DisplayRange", &m_ViewportRange.x, 0.01f);
 		ImGui::SetItemTooltip("Maps these values to black and white. Use -1 to 1 for signed data.");
@@ -610,10 +624,24 @@ void VulkanExampleLayer::OnImGuiRender()
 			const bool deferred = m_PassManager.IsPassEnabled("Gbuffer") && m_PassManager.IsPassEnabled("DeferredLight");
 			ImGui::BeginDisabled(!supported || !deferred || m_PassManager.IsPassEnabled("PathTrace"));
 			ImGui::Checkbox("Surfel GI", &m_SurfelGIEnabled);
-			ImGui::SetItemTooltip("Single-bounce indirect diffuse lighting for deferred opaque surfaces. Uses Ray Query independently of raster shadows.");
+			ImGui::SetItemTooltip("Diffuse GI using Vulkan Ray Query, independent of raster shadows.");
 			ImGui::EndDisabled();
 			if (m_SurfelGIEnabled)
 			{
+				ImGui::Checkbox("Multi-bounce diffuse", &m_SurfelMultiBounce);
+				ImGui::SetItemTooltip("Reuse indirect light at ray hits across frames. Disable for a single-bounce comparison.");
+				ImGui::Checkbox("Surfel ray guiding", &m_SurfelRayGuiding);
+				ImGui::SetItemTooltip("Mix learned directions with cosine sampling. Disable for cosine-only sampling at the same budget.");
+				ImGui::Checkbox("Stochastic Lightcuts", &m_SurfelLightcuts);
+				ImGui::SetItemTooltip("Sample a spatial light tree at indirect hits. Off uses an eight-candidate reservoir and one shadow ray.");
+				if (m_SurfelLightcuts)
+				{
+					ImGui::SliderInt("Lights per hit", &m_SurfelLightcutSize, 2, 8);
+					ImGui::SetItemTooltip("Upper bound on shadow rays per indirect hit. More samples can reduce noise at additional GPU cost.");
+					if (m_SurfelGI && m_GraphFrameData->SurfelGIActive && m_GraphFrameData->HardwareScene &&
+						m_GraphFrameData->HardwareScene->GetLightCount() && !m_SurfelGI->ActiveLightcutSize())
+						ImGui::TextDisabled("Light tree unavailable. Using reservoir sampling.");
+				}
 				ImGui::SliderInt("Surfel rays per frame", &m_SurfelRayBudget, 2048, 131072);
 				ImGui::TextDisabled("%s", m_GraphFrameData->SurfelGIActive
 					? "Surfel GI active. Baked lightmap application paused."
@@ -773,6 +801,9 @@ void VulkanExampleLayer::ExecuteRenderGraph()
 		if (surfelActive)
 		{
 			m_SurfelGI->SetRayBudget(static_cast<uint32_t>(m_SurfelRayBudget));
+			m_SurfelGI->SetMultiBounce(m_SurfelMultiBounce);
+			m_SurfelGI->SetRayGuiding(m_SurfelRayGuiding);
+			m_SurfelGI->SetLightcutSize(m_SurfelLightcuts ? m_SurfelLightcutSize : 0);
 			m_SurfelGI->SetVisualStride(static_cast<uint32_t>(m_SurfelDiskStride));
 			m_SurfelGI->SetSky(frame.IBLEnabled && currentcamera->skybox ? currentcamera->skybox->m_Cmp : nullptr,
 				frame.IBLIntensity * frame.IBLDiffuseWeight);
@@ -1130,7 +1161,9 @@ void VulkanExampleLayer::BuildRenderGraph(uint32_t width, uint32_t height)
 		if (name == "DeferredLight" && m_GraphFrameData->SurfelGIActive)
 		{
 			m_SurfelGI->SetViewportSize(width, height);
-			m_SurfelGI->SetShowSurfels(m_ViewportOutput == SurfelDiskPreview);
+			m_SurfelGI->SetShowSurfels(m_ViewportOutput >= SurfelDiskPreview);
+			if (m_ViewportOutput >= SurfelDiskPreview)
+				m_SurfelGI->SetDebugView(static_cast<SurfelGIPass::DebugView>(m_ViewportOutput - SurfelDiskPreview));
 			m_RenderGraph.AddPass(m_SurfelGI, "Base");
 		}
 		m_RenderGraph.AddPass(pass, m_PassManager.GetPassCategory(name));
@@ -1175,7 +1208,8 @@ void VulkanExampleLayer::BuildRenderGraph(uint32_t width, uint32_t height)
     const char* previewSources[] = {"", pathTracing ? "PathTrace.SceneColor" : "Skybox.SceneColor",
         "Gbuffer.Normal", "Gbuffer.SceneColor", "Gbuffer.MetallicRoughness",
         deferred ? "ForwardOpaque.Velocity" : "Geometry.Velocity", "Gbuffer.Emissive",
-        deferred ? "ForwardOpaque.Depth" : "Geometry.Depth", "SSAO.AO", "GTAO.AO", "SurfelGI.Irradiance", "SurfelGI.Disks"};
+        deferred ? "ForwardOpaque.Depth" : "Geometry.Depth", "SSAO.AO", "GTAO.AO", "SurfelGI.Irradiance",
+        "SurfelGI.Disks", "SurfelGI.Disks", "SurfelGI.Disks", "SurfelGI.Disks", "SurfelGI.Disks"};
     static_assert(IM_ARRAYSIZE(previewSources) == IM_ARRAYSIZE(PreviewLabels));
     m_ViewportRequestedSource = previewSources[m_ViewportOutput];
     {

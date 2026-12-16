@@ -9,16 +9,18 @@
 
 namespace
 {
-	BVHMeshInput CopyMeshInput(const Mesh& mesh)
+	BVHMeshInput CopyMeshInput(const Mesh& mesh, const SkinPose* pose = nullptr)
 	{
 		BVHMeshInput input;
+		const auto deformed = pose ? pose->Deform(mesh) : std::vector<Vertex>{};
+		const auto& vertices = pose ? deformed : mesh.vertices;
 		const size_t vertexCount = mesh.vertices.size();
 		input.positions.resize(vertexCount);
 		input.normals.resize(vertexCount);
 		input.uvs.resize(vertexCount);
 		for (size_t v = 0; v < vertexCount; ++v)
 		{
-			const Vertex& vertex = mesh.vertices[v];
+			const Vertex& vertex = vertices[v];
 			input.positions[v] = vertex.Position;
 			input.normals[v] = vertex.Normal;
 			input.uvs[v] = vertex.TexCoords;
@@ -30,6 +32,17 @@ namespace
 	bool UsableMesh(const Mesh& mesh)
 	{
 		return mesh.Active && !mesh.vertices.empty() && mesh.indices.size() >= 3;
+	}
+
+	// The instance may change from a shared bind mesh to a per-pose BLAS
+	// while off-screen. Anchor identity follows the source and ordered
+	// primitives, independent of allocation, pose, build and refit lifetimes.
+	uint64_t PrimitiveLayout(const Mesh& source, const BVHMeshBLAS& piece)
+	{
+		uint64_t hash = (piece.topologyHash ^ source.GeometryId.Get()) * 1099511628211ull;
+		for (const uint32_t primitive : piece.sourceTriangles)
+			hash = (hash ^ primitive) * 1099511628211ull;
+		return hash ? hash : 1;
 	}
 
 	template<typename T>
@@ -67,19 +80,32 @@ void BVHBuilder::ResetIncremental()
 	m_BLASOrder.clear();
 	m_BLASKeys.clear();
 	m_BLASHints.clear();
+	m_Skinning = {};
 	m_LastInstances.clear();
 	m_IncrementalValid = false;
+}
+
+void BVHBuilder::CommitSkinning()
+{
+	for (const auto& job : m_Skinning.jobs)
+	{
+		const auto& entry = m_BLASCache.at(m_BLASOrder[job.blasIndex]);
+		entry.gpuPart->drawnRevision = entry.poseRevision;
+	}
 }
 
 BVHIncrementalResult BVHBuilder::UpdateIncremental(const Scene& scene, bool upload)
 {
 	BVHIncrementalResult result;
+	m_Skinning = {};
+	uint32_t poseRebuilds = 0;
 	const auto start = std::chrono::steady_clock::now();
 
 	for (auto& [id, entry] : m_BLASCache)
 	{
 		entry.used = false;
 		entry.refitFrom = 0;
+		entry.poseRebuilt = false;
 	}
 
 	// ---- 1) 遍历实例；缓存缺失 / 几何版本变化的网格才拷贝顶点并构建 BLAS ----
@@ -102,23 +128,45 @@ BVHIncrementalResult BVHBuilder::UpdateIncremental(const Scene& scene, bool uplo
 			if (!UsableMesh(mesh))
 				continue;
 
-			const uint64_t geometryId = mesh.GeometryId.Get();
+			SkinPose* pose = meshrender.GetSkinPose();
+			auto part = pose ? pose->Resolve(meshIdx, mesh) : nullptr;
+			const bool gpuSkin = part && part->gpuEligible && upload && !m_Settings.buildTrees && mesh.IsGPUReady();
+			const uint64_t poseRevision = pose ? pose->revision : 0;
+			const uint64_t geometryId = part ? part->identity.Get() : mesh.GeometryId.Get();
 			auto it = m_BLASCache.find(geometryId);
 			if (it == m_BLASCache.end())
 			{
 				CachedBLAS entry;
 				entry.revision = mesh.GeometryRevision;
 				entry.key = m_NextBLASKey++;
-				BuildMeshBLAS(CopyMeshInput(mesh), m_Settings, entry.piece);
+				entry.dynamic = pose != nullptr;
+				BuildMeshBLAS(CopyMeshInput(mesh, gpuSkin ? nullptr : pose), m_Settings, entry.piece);
+				entry.layoutKey = PrimitiveLayout(mesh, entry.piece);
 				it = m_BLASCache.emplace(geometryId, std::move(entry)).first;
 				newGeometry.push_back(geometryId);
 				++result.blasBuilt;
 			}
-			else if (it->second.revision != mesh.GeometryRevision)
+			else if (gpuSkin && it->second.gpuPart && it->second.revision == mesh.GeometryRevision &&
+				it->second.poseRevision != poseRevision)
+			{
+				// The flat CPU copy only describes topology. The actual vertex positions,
+				// normals and BLAS bounds are produced on the device, with no readback.
+				auto& entry = it->second;
+				const bool refit = m_Settings.blasRefit && entry.piece.refitCount < m_Settings.maxBLASRefits;
+				entry.poseRebuilt = !refit;
+				if (!refit)
+					++poseRebuilds;
+				entry.piece.refitCount = refit ? entry.piece.refitCount + 1 : 0;
+				entry.refitFrom = refit ? entry.key : 0;
+				entry.key = m_NextBLASKey++;
+				++(refit ? result.blasRefitted : result.blasBuilt);
+			}
+			else if (it->second.revision != mesh.GeometryRevision || it->second.poseRevision != poseRevision ||
+				bool(it->second.gpuPart) != gpuSkin)
 			{
 				// 几何改了：拓扑不变且树还没退化太多就 refit，否则重建
 				CachedBLAS& entry = it->second;
-				const BVHMeshInput input = CopyMeshInput(mesh);
+				const BVHMeshInput input = CopyMeshInput(mesh, gpuSkin ? nullptr : pose);
 				const uint64_t oldKey = entry.key;
 				bool refitted = false;
 				if (m_Settings.blasRefit && entry.piece.refitCount < m_Settings.maxBLASRefits &&
@@ -128,7 +176,10 @@ BVHIncrementalResult BVHBuilder::UpdateIncremental(const Scene& scene, bool uplo
 						entry.piece.cost <= entry.piece.buildCost * m_Settings.blasRefitCostRatio;
 				}
 				if (!refitted)
+				{
 					BuildMeshBLAS(input, m_Settings, entry.piece);
+					entry.layoutKey = PrimitiveLayout(mesh, entry.piece);
+				}
 				entry.revision = mesh.GeometryRevision;
 				entry.key = m_NextBLASKey++;
 				entry.refitFrom = refitted ? oldKey : 0;
@@ -139,7 +190,17 @@ BVHIncrementalResult BVHBuilder::UpdateIncremental(const Scene& scene, bool uplo
 			{
 				++result.blasReused;
 			}
-			it->second.used = true;
+			auto& entry = it->second;
+			entry.used = true;
+			entry.poseRevision = poseRevision;
+			entry.gpuPart = gpuSkin ? part : nullptr;
+			if (gpuSkin)
+			{
+				if (!part->output)
+					part->output = Mesh::CreateGPU(mesh.vertices, mesh.indices);
+				entry.source = mesh.gpuMesh;
+				entry.palette = pose->UploadPalette();
+			}
 
 			BVHInstanceInput instance;
 			instance.objectToWorld = objectToWorld;
@@ -168,16 +229,21 @@ BVHIncrementalResult BVHBuilder::UpdateIncremental(const Scene& scene, bool uplo
 		hint.refitFrom = 0;
 	m_PatchedSlots.clear();
 
-	// ---- 3a) 只有 refit（集合、顺序、各片段大小都没变）：原地覆盖这些片段 ----
-	result.geometryPatched = m_IncrementalValid && result.blasRefitted > 0 &&
-		result.blasBuilt == 0 && result.blasReleased == 0 && m_BLASOrder.size() == m_Data.blas.size();
+	// ---- 3a) Pose-only BLAS rebuilds also preserve the flat layout. Never
+	// re-upload a static level because one actor reached its refit limit. ----
+	result.geometryPatched = m_IncrementalValid && (result.blasRefitted || poseRebuilds) &&
+		result.blasBuilt == poseRebuilds && result.blasReleased == 0 && m_BLASOrder.size() == m_Data.blas.size();
 	if (result.geometryPatched)
 	{
 		std::lock_guard<std::mutex> lock(m_Mutex);
 		for (uint32_t slot = 0; slot < m_BLASOrder.size(); ++slot)
 		{
 			const CachedBLAS& entry = m_BLASCache.at(m_BLASOrder[slot]);
-			if (entry.refitFrom == 0)
+			if (entry.refitFrom == 0 && !entry.poseRebuilt)
+				continue;
+			m_BLASKeys[slot] = entry.key;
+			m_BLASHints[slot] = { entry.refitFrom, entry.dynamic };
+			if (entry.gpuPart)
 				continue;
 			const BVHMeshBLAS& piece = entry.piece;
 			BVHBLASRange& range = m_Data.blas[slot];
@@ -186,8 +252,6 @@ BVHIncrementalResult BVHBuilder::UpdateIncremental(const Scene& scene, bool uplo
 			std::copy(piece.triangles.begin(), piece.triangles.end(), m_Data.triangles.begin() + range.triangleOffset);
 			std::copy(piece.attribs.begin(), piece.attribs.end(), m_Data.attribs.begin() + range.triangleOffset);
 			range.bounds = piece.range.bounds;
-			m_BLASKeys[slot] = entry.key;
-			m_BLASHints[slot] = { entry.refitFrom, entry.dynamic };
 			m_PatchedSlots.push_back(slot);
 		}
 	}
@@ -279,10 +343,27 @@ BVHIncrementalResult BVHBuilder::UpdateIncremental(const Scene& scene, bool uplo
 	{
 		const auto uploadStart = std::chrono::steady_clock::now();
 		bool ok = true;
+		const auto oldTriangles = m_TriangleBuffer;
 		if (result.geometryPatched)
 			ok = UploadGeometryPatches();
 		else if (result.geometryChanged)
 			ok = UploadGeometryBuffers();
+		if (ok && result.geometryChanged && !m_Settings.buildTrees)
+		{
+			// Reassembly (including a fallback full upload) overwrites every pose.
+			const bool repacked = !result.geometryPatched || oldTriangles != m_TriangleBuffer;
+			for (uint32_t slot = 0; slot < m_BLASOrder.size(); ++slot)
+			{
+				const auto& entry = m_BLASCache.at(m_BLASOrder[slot]);
+				if (entry.gpuPart && (repacked || entry.refitFrom != 0 || entry.poseRebuilt))
+					m_Skinning.jobs.push_back({slot, entry.source, entry.gpuPart->output, entry.palette});
+			}
+			if (!m_Skinning.jobs.empty())
+			{
+				m_Skinning.triangles = m_TriangleBuffer;
+				m_Skinning.attribs = m_TriangleAttribBuffer;
+			}
+		}
 		if (ok && !UploadInstanceBuffers())
 		{
 			ok = false;
@@ -315,8 +396,8 @@ void BVHBuilder::GatherScene(const Scene& scene)
 {
 	auto snapshot = std::make_shared<SceneSnapshot>();
 
-	// Mesh 地址在本次调用期间稳定（主线程独占 Model），足够用来去重。
-	std::unordered_map<const Mesh*, uint32_t> meshLookup;
+	// Distinguish per-instance poses of one shared model.
+	std::unordered_map<uint64_t, uint32_t> meshLookup;
 
 	for (auto [entityID, transform, meshrender] :
 		scene.m_Registry.view<const Component::Transform, const Component::MeshRender>().each())
@@ -336,9 +417,11 @@ void BVHBuilder::GatherScene(const Scene& scene)
 			if (!UsableMesh(mesh))
 				continue;
 
-			auto [it, inserted] = meshLookup.try_emplace(&mesh, static_cast<uint32_t>(snapshot->meshes.size()));
+			auto* pose = meshrender.GetSkinPose();
+			auto id = pose ? pose->Resolve(meshIdx, mesh)->identity.Get() : mesh.GeometryId.Get();
+			auto [it, inserted] = meshLookup.try_emplace(id, static_cast<uint32_t>(snapshot->meshes.size()));
 			if (inserted)
-				snapshot->meshes.push_back(CopyMeshInput(mesh));
+				snapshot->meshes.push_back(CopyMeshInput(mesh, pose));
 
 			BVHInstanceInput instance;
 			instance.meshIndex = it->second;
@@ -439,7 +522,8 @@ bool BVHBuilder::UploadGeometryPatches()
 					regions.push_back({ m_TriangleAttribBuffer.get(), m_Data.attribs.data() + r.triangleOffset,
 						r.triangleCount * uint32_t(sizeof(GPUBVHTriangleAttrib)), r.triangleOffset * uint32_t(sizeof(GPUBVHTriangleAttrib)) });
 				}
-				RHIBuffer::UploadBatch(regions);
+				if (!regions.empty())
+					RHIBuffer::UploadBatch(regions);
 				return true;
 			}
 			catch (const std::exception& e)

@@ -27,6 +27,7 @@ public:
     virtual uint32_t GetImageCount() const = 0;
     virtual uint64_t GetSwapchainGeneration() const = 0;
     virtual bool SupportsDynamicRendering() const { return false; }
+    virtual bool SupportsFragmentAtomics() const { return false; }
 
     // VK_KHR_acceleration_structure + VK_KHR_ray_query + bufferDeviceAddress 是否都已启用。
     // 支持 Vulkan 1.3 不代表支持 ray query，这里是真实检测结果。

@@ -7,6 +7,7 @@
 #include"Core/Material.h"
 #include<random>
 #include "Modle.h"
+#include "Skinning.h"
 #include <entt/entt.hpp>
 
 static std::random_device s_RandomDevice;
@@ -14,6 +15,7 @@ static std::mt19937_64 s_Engine(s_RandomDevice());
 static std::uniform_int_distribution<uint64_t> s_UniformDistribution;
 
 class Entity;
+class BVHBuilder;
 class UID {
 public:
 	UID() : m_UID(s_UniformDistribution(s_Engine)) {}
@@ -120,6 +122,47 @@ namespace Component
 	struct MeshRender {
 		std::string ModelPath;
 		std::vector<Ref<Engine::Material>> materials;
+
+		// Call on the render thread before scene update. Empty restores bind pose.
+		void SetSkinningPalette(const std::vector<glm::mat4>& matrices)
+		{
+			if (!m_Pose ? matrices.empty() : m_Pose->matrices == matrices)
+				return;
+			if (matrices.size() > UINT32_MAX / sizeof(glm::mat4))
+				throw std::length_error("Skinning palette exceeds buffer size");
+			for (const auto& m : matrices)
+				for (int c = 0; c < 4; ++c)
+					for (int r = 0; r < 4; ++r)
+						if (!std::isfinite(m[c][r]))
+							throw std::invalid_argument("Non-finite skinning matrix");
+			if (matrices.empty())
+				m_Pose.reset();
+			else
+			{
+				if (!m_Pose || m_Pose.use_count() > 1)
+					m_Pose = CreateRef<SkinPose>();
+				m_Pose->matrices = matrices;
+				++m_Pose->revision;
+			}
+			SceneChanges::Notify(SceneChanges::Category::MeshGeometry);
+		}
+
+		Ref<RHIMesh> DrawMesh(size_t index, const Mesh& mesh) const
+		{
+			if (!m_Pose)
+				return mesh.gpuMesh;
+			auto part = m_Pose->Resolve(index, mesh);
+			if (part->drawnRevision != m_Pose->revision)
+			{
+				part->output = Mesh::CreateGPU(m_Pose->Deform(mesh), mesh.indices);
+				part->drawnRevision = m_Pose->revision;
+			}
+			return part->output;
+		}
+	private:
+		friend class ::BVHBuilder;
+		SkinPose* GetSkinPose() const { return m_Pose.get(); }
+		Ref<SkinPose> m_Pose;
 	};
 
 	struct Light {

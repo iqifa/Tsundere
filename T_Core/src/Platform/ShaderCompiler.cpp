@@ -320,7 +320,7 @@ namespace
 
     bool CompileToSpirv(shaderc_compiler_t compiler, ShaderStage stage, const std::string& source,
                         const std::string& filepath, ShaderTarget target, std::vector<uint32_t>& out,
-                        DeferredShadingModel shadingModel, bool rayShadows, bool denoiseShadows)
+                        DeferredShadingModel shadingModel, bool rayShadows, bool denoiseShadows, bool fragmentAtomics)
     {
         shaderc_compile_options_t options = shaderc_compile_options_initialize();
         constexpr char modelMacro[] = "TS_SHADING_MODEL";
@@ -345,6 +345,11 @@ namespace
         {
             shaderc_compile_options_set_target_env(options, shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_2);
             shaderc_compile_options_add_macro_definition(options, "TS_VULKAN", 9, "1", 1);
+            if (fragmentAtomics && stage == ShaderStage::Fragment)
+            {
+                constexpr char macro[] = "TS_FRAGMENT_ATOMICS";
+                shaderc_compile_options_add_macro_definition(options, macro, sizeof(macro)-1, "1", 1);
+            }
             if (rayShadows && stage != ShaderStage::Vertex)
             {
                 constexpr char macro[] = "TS_RAY_SHADOWS";
@@ -547,6 +552,28 @@ namespace
 
     void ReflectModule(const StageModule& module, ShaderReflection& out)
     {
+        if (module.Stage == ShaderStage::Vertex)
+        {
+            auto [inputs, count] = GetResources(module, SPVC_RESOURCE_TYPE_STAGE_INPUT);
+            out.VertexInputMask = 0;
+            for (size_t i = 0; i < count; ++i)
+            {
+                auto type = spvc_compiler_get_type_handle(module.Compiler, inputs[i].type_id);
+                // Matrices, arrays, interface blocks and wide vectors can
+                // span locations. Never drop part of a compound attribute.
+                if (!spvc_compiler_has_decoration(module.Compiler, inputs[i].id, SpvDecorationLocation) ||
+                    spvc_type_get_basetype(type) == SPVC_BASETYPE_STRUCT ||
+                    spvc_type_get_num_array_dimensions(type) || spvc_type_get_columns(type) != 1 ||
+                    spvc_type_get_bit_width(type) > 32)
+                {
+                    out.VertexInputMask = UINT32_MAX;
+                    break;
+                }
+                const auto location = spvc_compiler_get_decoration(module.Compiler, inputs[i].id, SpvDecorationLocation);
+                if (location < 32u)
+                    out.VertexInputMask |= 1u << location;
+            }
+        }
         if (module.Stage == ShaderStage::Fragment)
         {
             auto [outputs, count] = GetResources(module, SPVC_RESOURCE_TYPE_STAGE_OUTPUT);
@@ -712,7 +739,8 @@ namespace
 } // anonymous namespace
 
 
-CompiledShader CompileShaderFile(const std::string& filepath, ShaderTarget target, bool rayShadows, bool denoiseShadows)
+CompiledShader CompileShaderFile(const std::string& filepath, ShaderTarget target, bool rayShadows,
+    bool denoiseShadows, bool fragmentAtomics)
 {
     CompiledShader result;
     const std::string resolved = ResolveShaderPath(filepath);
@@ -758,7 +786,8 @@ CompiledShader CompileShaderFile(const std::string& filepath, ShaderTarget targe
     for (ShaderStage stage : file.Stages)
     {
         std::vector<uint32_t> spirv;
-        if (CompileToSpirv(compiler, stage, file.Sections[stage], resolved, target, spirv, file.ShadingModel, rayShadows, denoiseShadows))
+        if (CompileToSpirv(compiler, stage, file.Sections[stage], resolved, target, spirv, file.ShadingModel,
+            rayShadows, denoiseShadows, fragmentAtomics))
             result.Spirv[stage] = std::move(spirv);
         else
             ok = false;

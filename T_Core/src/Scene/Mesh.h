@@ -73,7 +73,12 @@ public:
     void setupMesh()
     {
         if (vertices.empty()) return;
+        gpuMesh = CreateGPU(vertices, indices);
+    }
 
+    static Ref<RHIMesh> CreateGPU(const std::vector<Vertex>& vertices,
+                                  const std::vector<unsigned int>& indices)
+    {
         VertexLayout layout;
         layout.stride = sizeof(Vertex);
         layout.attributes = {
@@ -93,7 +98,7 @@ public:
         desc.indexCount  = (uint32_t)indices.size();
         desc.layout      = layout;
 
-        gpuMesh = RHIMesh::Create(desc);
+        return RHIMesh::Create(desc);
     }
 
     bool IsGPUReady() const { return gpuMesh != nullptr; }

@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "Pipeline/Passes/PassCommon.h"
+#include "Pipeline/Passes/SurfelLightTree.h"
 #include "Platform/RHI/RHIContext.h"
 #ifdef Vulkan_For_Render
 #include "Platform/RHI/RHIVulkanContext.h"
@@ -25,6 +26,11 @@ public:
 		m_Height = height;
 	}
 	void SetRayBudget(uint32_t count) { m_RayBudget = glm::clamp(count, 2048u, MaxRayBudget); }
+	void SetRayGuiding(bool enabled) { m_RayGuiding = enabled; }
+	// Zero selects the original eight-candidate, one-shadow-ray reservoir.
+	void SetLightcutSize(uint32_t count) { m_LightcutSize = count ? glm::clamp(count, 2u, 8u) : 0u; }
+	uint32_t ActiveLightcutSize() const { return m_ActiveLightcutSize; }
+	uint64_t LightTreeBuildCount() const { return m_LightTreeBuilds; }
 	void SetSky(Ref<RHITextureCube> sky, float intensity)
 	{
 		m_SkyChanged |= m_Sky != sky || m_SkyIntensity != intensity;
@@ -32,7 +38,14 @@ public:
 		m_SkyIntensity = intensity;
 	}
 	void Reset() { m_Reset = true; }
+	void SetMultiBounce(bool enabled)
+	{
+		m_Reset |= m_MultiBounce != enabled;
+		m_MultiBounce = enabled;
+	}
+	enum class DebugView : uint32_t { Disks, Occupancy, Rays, Guiding, Noise };
 	void SetShowSurfels(bool enabled) { m_ShowSurfels = enabled; }
+	void SetDebugView(DebugView view) { m_DebugView = view; }
 	void SetVisualStride(uint32_t stride) { m_VisualStride = glm::clamp(stride, 1u, 32u); }
 
 	inline static constexpr std::array<const char*, 5> GpuStageNames =
@@ -70,6 +83,9 @@ public:
 			return false;
 		VkPhysicalDeviceFeatures features{};
 		vkGetPhysicalDeviceFeatures(vkContext->GetPhysicalDevice(), &features);
+		VkPhysicalDeviceProperties properties{};
+		vkGetPhysicalDeviceProperties(vkContext->GetPhysicalDevice(), &properties);
+		m_MaxTreeBytes = properties.limits.maxStorageBufferRange;
 		VkFormatProperties rg16{};
 		vkGetPhysicalDeviceFormatProperties(vkContext->GetPhysicalDevice(), VK_FORMAT_R16G16_SFLOAT, &rg16);
 		constexpr VkFormatFeatureFlags required = VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT |
@@ -81,7 +97,7 @@ public:
 		m_Pool = AllocateStorage(PoolBytes);
 		m_Grid = AllocateStorage(GridBytes);
 		m_GridBuild = AllocateStorage(GridBuildBytes);
-		m_Indirect = AllocateStorage(3 * sizeof(glm::uvec4));
+		m_Indirect = AllocateStorage(IndirectBytes);
 		m_CellMeans = AllocateStorage(GridCells * sizeof(glm::uvec2));
 		m_Work = AllocateStorage(WorkBytes);
 		m_DepthScale = AllocateStorage(Capacity * sizeof(float));
@@ -91,6 +107,16 @@ public:
 		depthDesc.format = DepthFormat();
 		depthDesc.usage = TextureUsage::Storage | TextureUsage::Sampled;
 		m_DepthAtlas = RHITexture2D::Create(depthDesc);
+		// Four 8^3 clip levels. Each bank stores SH, MSME history and two
+		// local visibility planes per probe. Row zero is the header.
+		Texture2DDesc probes;
+		probes.width = ProbesPerLevel;
+		probes.height = ProbeAtlasRows;
+		probes.format = Format::RGBA32F;
+		probes.usage = TextureUsage::Storage | TextureUsage::Sampled;
+		m_Probes = RHITexture2D::Create(probes);
+		m_ProbeUsage = AllocateStorage(ProbeUsageBytes);
+		if (!m_Probes || !m_ProbeUsage) return false;
 		m_Rays = AllocateStorage(RayBytes);
 		m_Guide = AllocateStorage(GuideBytes);
 		m_Anchors = AllocateStorage(AnchorBytes);
@@ -137,6 +163,9 @@ public:
 		m_Set->BindStorageBuffer(23, m_GridBuild);
 		m_Set->BindStorageBuffer(24, m_Indirect);
 		m_Set->BindStorageBuffer(25, m_CellMeans);
+		m_Set->BindStorageTexture(27, m_Probes.get(), ImageAccess::ReadWrite, 27);
+		m_Set->BindStorageBuffer(32, m_ProbeUsage);
+		m_Set->BindStorageBuffer(33, nullptr);
 
 		m_Pipeline = CreatePipeline(m_CompactDepthAtlas ? "res/shaders/SurfelGI.shader" : "res/shaders/SurfelGICompat.shader");
 		m_TracePipeline = CreatePipeline(m_CompactDepthAtlas ? "res/shaders/SurfelGITrace.shader" : "res/shaders/SurfelGITraceCompat.shader");
@@ -168,7 +197,7 @@ public:
 		ImportStorage(builder, m_Pool, PoolBytes, "Pool");
 		ImportStorage(builder, m_Grid, GridBytes, "Grid");
 		ImportStorage(builder, m_GridBuild, GridBuildBytes, "GridBuild");
-		ImportStorage(builder, m_Indirect, 3 * sizeof(glm::uvec4), "Indirect");
+		ImportStorage(builder, m_Indirect, IndirectBytes, "Indirect");
 		ImportStorage(builder, m_CellMeans, GridCells * sizeof(glm::uvec2), "CellMeans");
 		ImportStorage(builder, m_Work, WorkBytes, "Work");
 		ImportStorage(builder, m_DepthScale, Capacity * sizeof(float), "DepthScale");
@@ -178,6 +207,11 @@ public:
 		atlasDesc.format = DepthFormat();
 		atlasDesc.usage = TextureUsage::Storage | TextureUsage::Sampled;
 		builder.WriteTexture(builder.ImportTexture(m_DepthAtlas.get(), atlasDesc, "DepthAtlas"));
+		atlasDesc.width = ProbesPerLevel;
+		atlasDesc.height = ProbeAtlasRows;
+		atlasDesc.format = Format::RGBA32F;
+		builder.WriteTexture(builder.ImportTexture(m_Probes.get(), atlasDesc, "Probes"));
+		ImportStorage(builder, m_ProbeUsage, ProbeUsageBytes, "ProbeUsage");
 		ImportStorage(builder, m_Rays, RayBytes, "Rays");
 		ImportStorage(builder, m_Guide, GuideBytes, "Guide");
 		ImportStorage(builder, m_Anchors, AnchorBytes, "Anchors");
@@ -214,6 +248,8 @@ public:
 
 	void Execute(RenderGraphContext& context) override
 	{
+		m_FrameData->SurfelProbeFeedback.reset();
+		m_ActiveLightcutSize = 0;
 		const auto& scene = m_FrameData->HardwareScene;
 		if (!m_Pipeline || !m_TracePipeline || !m_ScreenPipeline || m_Output.id == InvalidResourceId || !HasScene(scene))
 			return;
@@ -234,16 +270,16 @@ public:
 			Reset();
 			m_InstanceKeys.clear();
 		}
-		if (geometryChanged && !UpdateInstanceRemap(geometry, geometryFrame))
+		if (geometryChanged && !UpdateInstanceRemap(*scene, geometryFrame))
 			return;
 		if (m_Reset)
 			m_LastLightingEdit = 0u;
-		else if (geometryChanged || m_SkyChanged || m_LastLightingRevision != scene->GetLightingRevision())
+		else if (m_SkyChanged || m_LastShadingRevision != scene->GetShadingRevision())
 			m_LastLightingEdit = m_FrameNumber + 1u;
 		m_SkyChanged = false;
 		m_LastScene = scene.get();
 		m_LastGeometryRevision = scene->GetGeometryRevision();
-		m_LastLightingRevision = scene->GetLightingRevision();
+		m_LastShadingRevision = scene->GetShadingRevision();
 
 		const auto& camera = m_FrameData->Camera;
 		const auto& projection = camera.JitteredProjection;
@@ -254,11 +290,21 @@ public:
 		ubo.camera = glm::inverse(camera.View)[3];
 		ubo.gridOrigin = glm::vec4(glm::round(glm::vec3(ubo.camera) / 0.16f) * 0.16f, 0);
 		// A known edit accelerates the estimator without invalidating coverage.
-		const bool relighting = m_LastLightingEdit != 0u && m_FrameNumber + 1u - m_LastLightingEdit < 12u;
+		const uint32_t editAge = m_LastLightingEdit ? m_FrameNumber + 1u - m_LastLightingEdit : UINT32_MAX;
+		const bool relighting = editAge < 12u;
+		// Indirect paths update one segment per frame. Let residual energy
+		// settle after the full-budget window without disabling guiding again.
+		const float settle = m_MultiBounce && editAge < 36u ? 0.01f * float(36u - editAge) : 0.0f;
 		ubo.projection = {2.0f / (m_Height * glm::abs(projection[1][1])),
-			projection[3][3] == 0.0f ? 1.0f : 0.0f, relighting ? 0.45f : 0.0f,
+			projection[3][3] == 0.0f ? 1.0f : 0.0f, relighting ? 0.45f : settle,
 			m_Sky ? m_SkyIntensity : 0.0f};
 		ubo.config = {scene->GetLightCount(), m_Width, m_Height, m_RayBudget};
+		if (m_LightcutSize && hasMaterials && scene->GetLightCount() && PrepareLightTree(scene, ubo.view, ubo.camera))
+			m_ActiveLightcutSize = m_LightcutSize;
+		const bool traceProbes = hasMaterials && scene->HasTransparentMaterials();
+		geometryFrame.w = (m_MultiBounce ? 1u : 0u) | (scene->HasCutoutMaterials() ? 2u : 0u) |
+			(m_Reset || !m_ProbesValid ? 4u : 0u) | (relighting ? 8u : 0u) | (editAge == 0u ? 16u : 0u) |
+			(m_RayGuiding ? 0u : 32u) | (m_ActiveLightcutSize << 6u);
 		ubo.geometry = geometryFrame;
 		ubo.frame = {++m_FrameNumber, m_Reset ? 1u : 0u, m_Tiles.x, m_Tiles.y};
 		m_FrameUBO->Upload(&ubo, sizeof(ubo));
@@ -297,6 +343,9 @@ public:
 		m_Set->BindStorageBuffer(23, m_GridBuild);
 		m_Set->BindStorageBuffer(24, m_Indirect);
 		m_Set->BindStorageBuffer(25, m_CellMeans);
+		m_Set->BindStorageTexture(27, m_Probes.get(), ImageAccess::ReadWrite, 27);
+		m_Set->BindStorageBuffer(32, m_ProbeUsage);
+		m_Set->BindStorageBuffer(33, m_ActiveLightcutSize ? m_LightTree : scene->GetLightBuffer());
 		m_Set->Apply(0);
 
 
@@ -305,7 +354,7 @@ public:
 			cmd.ResourceBarrier(BarrierFlags::StorageBuffer);
 			BeginTiming(0, cmd);
 			Bind(cmd, m_Pipeline);
-			Dispatch(cmd, Clear, (GridCells + 63) / 64);
+			Dispatch(cmd, Clear, BinCount / 64);
 			Bind(cmd, m_ScreenPipeline);
 			Dispatch(cmd, Reconstruct, (m_Width + 7) / 8, (m_Height + 7) / 8);
 			Bind(cmd, m_Pipeline);
@@ -320,11 +369,13 @@ public:
 			Dispatch(cmd, ScanGridSuperblocks, 1);
 			DispatchIndirect(cmd, FinalizeGrid, 0);
 			Dispatch(cmd, ScatterGrid, Capacity / 64);
-			Dispatch(cmd, MarkRetired, Capacity / 64);
+			cmd.ResourceBarrier(BarrierFlags::IndirectCommand);
+			DispatchIndirect(cmd, BuildDenseGrid, 3 * sizeof(glm::uvec4));
+			DispatchIndirect(cmd, MarkRetired, ActiveOffset);
 			EndTiming(0, cmd);
 			BeginTiming(1, cmd);
-			Dispatch(cmd, RequestRays, Capacity / 64);
-			Dispatch(cmd, AllocateRays, Capacity / 64);
+			DispatchIndirect(cmd, RequestRays, ActiveOffset);
+			DispatchIndirect(cmd, AllocateRays, ActiveOffset);
 			Dispatch(cmd, PrepareRays, 1);
 			cmd.ResourceBarrier(BarrierFlags::IndirectCommand);
 			DispatchIndirect(cmd, CountBins, 2 * sizeof(glm::uvec4));
@@ -333,12 +384,15 @@ public:
 			DispatchIndirect(cmd, ScatterRays, 2 * sizeof(glm::uvec4));
 			EndTiming(1, cmd);
 			BeginTiming(2, cmd);
-			Bind(cmd, m_TracePipeline);
+			Bind(cmd, m_ActiveLightcutSize ? m_LightcutsPipeline : m_TracePipeline);
 			DispatchIndirect(cmd, TraceSortedRays, 2 * sizeof(glm::uvec4));
+			if (traceProbes)
+				Dispatch(cmd, TraceProbes, ProbeLevels * ProbesPerLevel / 64);
 			Bind(cmd, m_Pipeline);
-			Dispatch(cmd, TrainGuide, Capacity / 64);
-			Dispatch(cmd, Integrate, Capacity / 64);
-			Dispatch(cmd, FilterAndAccumulate, Capacity / 64);
+			if (m_RayGuiding)
+				DispatchIndirect(cmd, TrainGuide, ActiveOffset);
+			DispatchIndirect(cmd, Integrate, ActiveOffset);
+			DispatchIndirect(cmd, FilterAndAccumulate, ActiveOffset);
 			EndTiming(2, cmd);
 			BeginTiming(3, cmd);
 			Bind(cmd, m_ScreenPipeline);
@@ -353,12 +407,49 @@ public:
 		if (hasMaterials)
 			EndTiming(4, cmd);
 		if (disks)
-			Dispatch(cmd, hasMaterials ? Visualize : ClearVisualization, (m_Width + 7) / 8, (m_Height + 7) / 8, false, m_VisualStride);
+			Dispatch(cmd, hasMaterials ? Visualize : ClearVisualization, (m_Width + 7) / 8, (m_Height + 7) / 8,
+				false, m_VisualStride, static_cast<uint32_t>(m_DebugView));
+		m_ProbesValid = traceProbes;
+		if (traceProbes)
+			m_FrameData->SurfelProbeFeedback = m_ProbeUsage;
 		m_Reset = !hasMaterials;
 	}
 
 private:
 	Format DepthFormat() const { return m_CompactDepthAtlas ? Format::RG16F : Format::RGBA16F; }
+
+	bool PrepareLightTree(const Ref<PathTraceScene>& scene, const glm::mat4& view, const glm::vec4& eye)
+	{
+		// A separate shader keeps tree traversal and the cut array out of
+		// the default ray query kernel. Only build it on first opt-in.
+		if (!m_LightcutsPipeline && !m_LightcutsAttempted)
+		{
+			m_LightcutsAttempted = true;
+			m_LightcutsPipeline = CreatePipeline(m_CompactDepthAtlas ?
+				"res/shaders/SurfelGILightcuts.shader" : "res/shaders/SurfelGILightcutsCompat.shader");
+		}
+		if (!m_LightcutsPipeline)
+			return false;
+		if (m_LightTree && m_TreeScene.lock() == scene && m_TreeRevision == scene->GetLightRevision())
+			return true;
+		const uint64_t bytes = sizeof(glm::mat4) + (2ull * scene->GetLightCount() - 1ull) * sizeof(SurfelLightTree::Node);
+		// Oversize trees fall back to the ordinary reservoir.
+		if (bytes > m_MaxTreeBytes)
+			return false;
+		glm::mat4 frame = view;
+		frame[3] = eye;
+		auto nodes = SurfelLightTree::Build(scene->GetLights(), frame);
+		if (!m_LightTree || m_LightTree->GetSize() < bytes)
+			m_LightTree = RHIBuffer::Create({static_cast<uint32_t>(bytes), BufferUsage::Storage, true, nullptr});
+		if (!m_LightTree)
+			return false;
+		m_LightTree->Upload(&frame, sizeof(frame));
+		m_LightTree->Upload(nodes.data(), static_cast<uint32_t>(bytes - sizeof(frame)), sizeof(frame));
+		m_TreeScene = scene;
+		m_TreeRevision = scene->GetLightRevision();
+		++m_LightTreeBuilds;
+		return true;
+	}
 
 	Ref<RHIPipeline> CreatePipeline(const char* shaderPath)
 	{
@@ -380,18 +471,17 @@ private:
 	}
 
 	// The TLAS instance index can change after inserts, deletes or reordering.
-	// Match by the entity generation and BLAS identity, accepting same-topology refits.
+	// Match by entity generation and stable triangle layout, not hardware BLAS lifetime.
 	using InstanceKey = std::pair<uint32_t, uint64_t>;
 
-	bool UpdateInstanceRemap(const BVHBuilder& geometry, glm::uvec4& frame)
+	bool UpdateInstanceRemap(const PathTraceScene& scene, glm::uvec4& frame)
 	{
+		const auto& geometry = scene.GetGeometry();
 		const auto& data = geometry.GetData();
-		const auto& keys = geometry.GetBLASKeys();
-		const auto& hints = geometry.GetBLASHints();
-		std::map<uint32_t, size_t> blasByOffset;
+		std::map<uint32_t, uint64_t> layoutByOffset;
 		for (size_t i = 0; i < data.blas.size(); ++i)
-			if (i < keys.size() && data.blas[i].triangleCount != 0)
-				blasByOffset.emplace(data.blas[i].triangleOffset, i);
+			if (data.blas[i].triangleCount != 0)
+				layoutByOffset.emplace(data.blas[i].triangleOffset, geometry.GetPrimitiveLayoutKey(i));
 
 		std::map<InstanceKey, uint32_t> newIndices;
 		std::vector<InstanceKey> newKeys;
@@ -400,14 +490,14 @@ private:
 		for (uint32_t i = 0; i < count; ++i)
 		{
 			const auto& instance = data.instances[i];
-			auto slot = blasByOffset.find(instance.triangleOffset);
-			InstanceKey key{instance.entityID, slot != blasByOffset.end() ? keys[slot->second] : 0u};
+			auto slot = layoutByOffset.find(instance.triangleOffset);
+			InstanceKey key{instance.entityID, slot != layoutByOffset.end() ? slot->second : 0u};
 			newKeys.push_back(key);
-			if (key.second == 0u)
+			// An opaque-to-transparent edit keeps the triangle layout but
+			// removes the surface from G-buffer and GI ray visibility.
+			if (key.second == 0u || !scene.IsOpaqueRayTarget(instance.materialIndex))
 				continue;
 			newIndices.emplace(key, i);
-			if (slot->second < hints.size() && hints[slot->second].refitFrom != 0)
-				newIndices.emplace(InstanceKey{key.first, hints[slot->second].refitFrom}, i);
 		}
 		std::vector<uint32_t> remap(m_InstanceKeys.size(), UINT32_MAX);
 		for (size_t i = 0; i < remap.size(); ++i)
@@ -450,12 +540,14 @@ private:
 		Integrate = 11, Resolve = 12, ClearOutput = 13, MarkRetired = 14, Upsample = 16,
 		FilterAndAccumulate = 17, Reconstruct = 18, Visualize = 19, ClearVisualization = 20,
 		PrepareGrid = 21, ScanGridCells = 22, ScanGridBlocks = 23, ScanGridSuperblocks = 24,
-		FinalizeGrid = 25, ScatterGrid = 26, CellMeans = 27, TrainGuide = 28, PrepareRays = 29
+		FinalizeGrid = 25, ScatterGrid = 26, CellMeans = 27, TrainGuide = 28, PrepareRays = 29,
+		TraceProbes = 30, BuildDenseGrid = 31
 	};
 
-	static void Dispatch(RHICommandBuffer& cmd, Stage stage, uint32_t x, uint32_t y = 1, bool barrier = true, uint32_t parameter = 0)
+	static void Dispatch(RHICommandBuffer& cmd, Stage stage, uint32_t x, uint32_t y = 1, bool barrier = true,
+		uint32_t parameter = 0, uint32_t view = 0)
 	{
-		const glm::uvec4 constants(stage, parameter, 0, 0);
+		const glm::uvec4 constants(stage, parameter, view, 0);
 		cmd.PushConstants(&constants, sizeof(constants));
 		cmd.Dispatch(x, y, 1);
 		if (barrier)
@@ -489,18 +581,26 @@ private:
 	static_assert(sizeof(FrameData) == 288, "Must match SurfelGI.shader");
 	// The storage layouts match the shader's std430 declarations.
 	static constexpr uint32_t Capacity = 32768;
+	static constexpr uint32_t ActiveOffset = 4 * sizeof(glm::uvec4);
+	static constexpr uint32_t IndirectBytes = ActiveOffset + sizeof(glm::uvec4);
+	static constexpr uint32_t ProbeLevels = 4, ProbesPerLevel = 512;
+	static constexpr uint32_t ProbeAtlasRows = 1 + 2 * ProbeLevels * 14;
+	static constexpr uint32_t ProbeUsageBytes = ProbeLevels * ProbesPerLevel * sizeof(uint32_t);
 	static constexpr uint32_t GridSide = 32;
 	static constexpr uint32_t GridSlices = 192;
 	static constexpr uint32_t GridCells = GridSide * GridSide * (GridSide + 6 * GridSlices);
 	static constexpr uint32_t GridLinks = 64;
+	static constexpr uint32_t QueryLimit = 48, DenseCells = 1024;
+	static constexpr uint32_t DenseSlots = Capacity * GridLinks / QueryLimit + 1;
+	static_assert(DenseCells * 64 * (1 + QueryLimit / 2) <= Capacity * GridLinks);
 	static constexpr uint32_t BinCount = 65536;
 	static constexpr uint32_t MaxRayBudget = 131072;
 	static constexpr uint32_t PoolBytes = Capacity * 96;
 	static constexpr uint32_t GridBytes = (2 * GridCells + Capacity * GridLinks) * sizeof(uint32_t);
 	static constexpr uint32_t GridBlocks = (GridCells + 63) / 64;
 	static constexpr uint32_t GridBuildBytes = (GridCells + Capacity * (GridLinks + 1) +
-		GridBlocks + (GridBlocks + 63) / 64) * sizeof(uint32_t);
-	static constexpr uint32_t WorkBytes = (4 + Capacity * 5) * sizeof(uint32_t);
+		GridBlocks + (GridBlocks + 63) / 64 + DenseSlots + DenseCells) * sizeof(uint32_t);
+	static constexpr uint32_t WorkBytes = (4 + Capacity * 7) * sizeof(uint32_t);
 	static constexpr uint32_t AtlasWidth = 256 * 4, AtlasHeight = (Capacity / 256) * 4;
 	static constexpr uint32_t BatchBytes = Capacity * sizeof(glm::vec4) * 2;
 	static constexpr uint32_t RayBytes = MaxRayBudget * 64;
@@ -511,20 +611,29 @@ private:
 	std::array<Ref<RHIGpuTimer>, GpuStageNames.size()> m_StageTimers{};
 	Ref<RGFrameData> m_FrameData;
 	Ref<RHIPipeline> m_Pipeline, m_TracePipeline, m_ScreenPipeline;
+	Ref<RHIPipeline> m_LightcutsPipeline;
+	Ref<RHIBuffer> m_LightTree;
+	std::weak_ptr<PathTraceScene> m_TreeScene;
+	uint64_t m_TreeRevision = 0, m_LightTreeBuilds = 0;
+	uint32_t m_LightcutSize = 0, m_ActiveLightcutSize = 0, m_MaxTreeBytes = 0;
+	bool m_LightcutsAttempted = false;
 	Ref<RHIDescriptorSet> m_Set;
 	Ref<RHIBuffer> m_FrameUBO, m_Pool, m_Grid, m_GridBuild, m_Indirect, m_CellMeans, m_Work, m_DepthScale, m_Candidates, m_Rays, m_Bins, m_RayBatches, m_Guide, m_Anchors, m_InstanceRemap;
-	Ref<RHITexture2D> m_DepthAtlas;
+	Ref<RHITexture2D> m_DepthAtlas, m_Probes;
+	Ref<RHIBuffer> m_ProbeUsage;
 	Ref<RHITextureCube> m_EmptySky, m_Sky;
 	PathTraceBaseColorCache m_BaseColors;
 	RGTextureHandle m_Normal, m_Depth, m_Output, m_LowOutput, m_SurfaceData, m_SurfelView;
 	std::vector<InstanceKey> m_InstanceKeys;
 	const PathTraceScene* m_LastScene = nullptr;
-	uint64_t m_LastGeometryRevision = 0, m_LastLightingRevision = 0;
+	uint64_t m_LastGeometryRevision = 0, m_LastShadingRevision = 0;
 	uint32_t m_LastLightingEdit = 0;
 	glm::uvec2 m_Tiles{};
 	uint32_t m_Width = 1, m_Height = 1, m_TileBytes = 0, m_FrameNumber = 0, m_RayBudget = DefaultRayBudget;
 	float m_SkyIntensity = 0.0f;
 	uint32_t m_VisualStride = 8;
+	DebugView m_DebugView = DebugView::Disks;
 	bool m_ShowSurfels = false, m_CompactDepthAtlas = true;
+	bool m_MultiBounce = true, m_RayGuiding = true, m_ProbesValid = false;
 	bool m_Reset = true, m_SkyChanged = false, m_InitializationAttempted = false;
 };

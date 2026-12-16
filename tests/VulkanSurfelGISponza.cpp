@@ -1,4 +1,5 @@
 #include "Core/Window.h"
+#include "Core/MaterialLibrary.h"
 #include "Debug/Profiler.h"
 #include "Pipeline/Passes/ClusteredLocalLightPass.h"
 #include "Pipeline/Passes/DeferredLight.h"
@@ -27,8 +28,6 @@ namespace
 {
     constexpr uint32_t Width = 1600, Height = 900;
     constexpr uint32_t GridX = 32, GridY = 18, ProbeCount = GridX * GridY;
-    constexpr const char* OutputPath = "build/surfel-gi-tests/sponza.csv";
-    constexpr const char* MotionPath = "build/surfel-gi-tests/sponza-motion.csv";
     const glm::vec3 Eye(-11.0f, 2.15f, 0.0f);
     const glm::vec3 Target(2.5f, 2.8f, 0.0f);
 
@@ -43,8 +42,9 @@ namespace
         glm::vec4 position;
         glm::vec4 normal;
         glm::vec4 irradiance;
+        glm::uvec4 pool;
     };
-    static_assert(sizeof(Probe) == 48);
+    static_assert(sizeof(Probe) == 64);
     using Probes = std::array<Probe, ProbeCount>;
 
     float Luminance(const Probe& probe)
@@ -73,6 +73,8 @@ namespace
             m_Set->BindUniformBuffer(3, m_Uniform);
             m_Set->BindStorageBuffer(4, m_Anchors);
             m_Set->BindStorageBuffer(5, m_Results);
+            for (uint32_t i = 0; i < 3; ++i)
+                m_Set->BindStorageBuffer(6+i, m_Results);
             PipelineDesc desc;
             desc.shader = RHIShader::CreateCompute("tests/shaders/SurfelGISponzaProbes.shader");
             Check(!!desc.shader, "Probe shader");
@@ -89,14 +91,17 @@ namespace
             m_GI = builder.ReadTexture("SurfelGI.Irradiance");
             m_Depth = builder.ReadTexture("Gbuffer.Depth");
             m_Normal = builder.ReadTexture("Gbuffer.Normal");
+            m_Stats = {builder.ReadBuffer("SurfelGI.Bins"), builder.ReadBuffer("SurfelGI.Work"),
+                       builder.ReadBuffer("SurfelGI.Indirect")};
         }
 
-        void Capture() { m_Count = ProbeCount; m_Capture = true; }
+        void Capture(uint32_t frame = 0) { m_Count = ProbeCount; m_Mode = 1; m_CaptureFrame = frame; }
+        void CountRays() { m_Count = 64; m_Mode = 2; }
         void Follow(const Probes& probes, uint32_t count)
         {
             m_Anchors->Upload(probes.data(), count * sizeof(Probe));
             m_Count = count;
-            m_Capture = false;
+            m_Mode = 0;
         }
 
         void Execute(RenderGraphContext& context) override
@@ -106,7 +111,7 @@ namespace
             auto* normal = context.GetTexture(m_Normal);
             Check(gi && depth && normal, "Probe geometry buffers");
             const auto& vp = m_Frame->Camera.JitteredViewProj;
-            const Uniform params{vp, glm::inverse(vp), {m_Count, GridX, GridY, m_Capture ? 1u : 0u}};
+            const Uniform params{vp, glm::inverse(vp), {m_Count, GridX, m_Mode == 1 ? m_CaptureFrame : 0u, m_Mode}};
             m_Uniform->Upload(&params, sizeof(params));
             m_Set->Reset();
             m_Set->BindTexture(0, gi, 0);
@@ -115,11 +120,17 @@ namespace
             m_Set->BindUniformBuffer(3, m_Uniform);
             m_Set->BindStorageBuffer(4, m_Anchors);
             m_Set->BindStorageBuffer(5, m_Results);
+            for (uint32_t i = 0; i < m_Stats.size(); ++i)
+            {
+                auto* buffer = context.GetBuffer(m_Stats[i]);
+                Check(!!buffer, "Missing ray statistics input");
+                m_Set->BindStorageBuffer(6+i, Ref<RHIBuffer>(m_Frame, buffer));
+            }
             m_Set->Apply(0);
             auto& cmd = context.GetCmd();
             cmd.BindPipeline(m_Pipeline);
             cmd.BindDescriptorSet(m_Set, 0);
-            cmd.Dispatch((m_Count + 63) / 64);
+            cmd.Dispatch(m_Mode == 2 ? 64 : (m_Count + 63) / 64);
             cmd.ResourceBarrier(BarrierFlags::HostRead);
         }
 
@@ -141,7 +152,9 @@ namespace
         Ref<RHIBuffer> m_Uniform, m_Anchors, m_Results;
         RGTextureHandle m_GI, m_Depth, m_Normal;
         uint32_t m_Count = ProbeCount;
-        bool m_Capture = true;
+        uint32_t m_Mode = 1;
+        uint32_t m_CaptureFrame = 0;
+        std::array<RGBufferHandle, 3> m_Stats{};
     };
 
     class ViewCapturePass final : public RenderGraphPass
@@ -193,14 +206,14 @@ namespace
             cmd.ResourceBarrier(BarrierFlags::HostRead);
         }
 
-        void SaveViews() const
+        void SaveViews(const char* view, bool saveGI) const
         {
             const auto* data = static_cast<const uint32_t*>(m_Pixels->Map());
             Check(data != nullptr, "Surfel GI viewport readback");
             std::array<std::vector<char>, 2> rgb;
-            uint32_t image = 0;
-            for (auto& pixels : rgb)
+            for (uint32_t image = saveGI ? 0 : 1; image < rgb.size(); ++image)
             {
+                auto& pixels = rgb[image];
                 pixels.reserve(CaptureWidth * CaptureHeight * 3);
                 for (uint32_t i = 0; i < CaptureWidth * CaptureHeight; ++i)
                 {
@@ -209,12 +222,11 @@ namespace
                     for (uint32_t channel = 0; channel < 3; ++channel)
                         pixels.push_back(static_cast<char>((packed >> (8 * channel)) & 255));
                 }
-                ++image;
             }
             m_Pixels->Unmap();
-            constexpr const char* paths[] = {"build/surfel-gi-tests/sponza-gi.ppm",
-                                             "build/surfel-gi-tests/sponza-surfels.ppm"};
-            for (size_t i = 0; i < rgb.size(); ++i)
+            const std::string paths[] = {"build/surfel-gi-tests/sponza-gi.ppm",
+                                         std::string("build/surfel-gi-tests/sponza-") + view + ".ppm"};
+            for (size_t i = saveGI ? 0 : 1; i < rgb.size(); ++i)
             {
                 std::ofstream stream(paths[i], std::ios::binary);
                 stream << "P6\n" << CaptureWidth << ' ' << CaptureHeight << "\n255\n";
@@ -242,7 +254,7 @@ namespace
         return material;
     }
 
-    void LoadSponza(Scene& scene, const Ref<RHIShader>& shader, const std::filesystem::path& path)
+    void LoadSponza(Scene& scene, const Ref<RHIShader>& shader, const std::filesystem::path& path, bool preview)
     {
         Assimp::Importer importer;
         const auto* obj = importer.ReadFile(path.string(),
@@ -255,7 +267,7 @@ namespace
 
         std::vector<Ref<Engine::Material>> materials(obj->mNumMaterials);
         uint32_t textures = 0;
-        for (uint32_t i = 0; i < obj->mNumMaterials; ++i)
+        for (uint32_t i = 0; !preview && i < obj->mNumMaterials; ++i)
         {
             const auto& source = *obj->mMaterials[i];
             aiColor3D diffuse(0.5f, 0.5f, 0.5f);
@@ -271,7 +283,10 @@ namespace
             }
             materials[i] = std::move(material);
         }
-        Check(textures > 0, "Sponza loaded without textured materials");
+        if (preview)
+            binding.materials = {Engine::MaterialLibrary::CreateModelDefault()}; // Editor import starts with one slot.
+        else
+            Check(textures > 0, "Sponza loaded without textured materials");
 
         auto model = CreateRef<Model>();
         uint64_t triangles = 0;
@@ -295,7 +310,8 @@ namespace
             }
             triangles += mesh.indices.size() / 3;
             mesh.setupMesh();
-            binding.materials.push_back(materials.at(source.mMaterialIndex));
+            if (!preview)
+                binding.materials.push_back(materials.at(source.mMaterialIndex));
         }
 
         My_map::m_ModleMap[binding.ModelPath] = model;
@@ -347,11 +363,16 @@ namespace
     class Benchmark
     {
     public:
-        Benchmark(RHIContext& context, Ref<Scene> scene)
+        Benchmark(RHIContext& context, Ref<Scene> scene, bool multiBounce, bool lightcuts)
             : m_Context(context), m_Scene(std::move(scene)), m_Frame(CreateRef<RGFrameData>()),
               m_Surfel(CreateRef<SurfelGIPass>(m_Frame)), m_Probe(CreateRef<ProbePass>(m_Frame))
         {
             currentcamera = &m_Camera;
+            m_Surfel->SetMultiBounce(multiBounce);
+            m_LightcutSize = lightcuts ? 4u : 0u;
+            m_Surfel->SetLightcutSize(m_LightcutSize);
+            m_MotionPath = lightcuts ? "build/surfel-gi-tests/sponza-lightcuts-motion.csv" :
+                (multiBounce ? "build/surfel-gi-tests/sponza-motion.csv" : "build/surfel-gi-tests/sponza-single-motion.csv");
             m_Frame->IBLEnabled = false;
             m_Projection = glm::perspectiveRH_ZO(glm::radians(55.f), float(Width) / Height, 0.05f, 80.f);
         }
@@ -375,7 +396,7 @@ namespace
             auto deferred = CreateRef<DeferredLightPass>(m_Scene, m_Frame);
             auto forward = CreateRef<ForwardOpaquePass>(m_Scene, m_Frame);
             for (const auto& pass : std::array<Ref<RenderGraphPass>, 4>{gbuffer, m_Surfel, deferred, forward})
-                pass->SetViewportSize(Width, Height);
+                pass->SetViewportSize(m_Size.x, m_Size.y);
             m_Graph.AddPass(gbuffer);
             if (gi)
                 m_Graph.AddPass(m_Surfel);
@@ -395,7 +416,7 @@ namespace
             m_Context.BeginFrame();
             Check(m_Context.IsFrameActive(), "Vulkan frame unavailable");
             m_Camera.SetPos(eye);
-            m_Frame->BeginCameraFrame(glm::lookAtRH(eye, target, {0, 1, 0}), m_Projection, Width, Height, &m_Camera);
+            m_Frame->BeginCameraFrame(glm::lookAtRH(eye, target, {0, 1, 0}), m_Projection, m_Size.x, m_Size.y, &m_Camera);
             if (m_Frame->SurfelGIActive)
                 m_Frame->HardwareScene->Update(*m_Scene);
             if (timing)
@@ -406,6 +427,8 @@ namespace
             m_Frame->EndCameraFrame();
             m_Context.EndFrame();
             Engine::Profiler::EndFrame();
+            if (m_Frame->SurfelGIActive && m_Frame->HardwareScene->GetLightCount())
+                Check(m_Surfel->ActiveLightcutSize() == m_LightcutSize, "Unexpected Sponza light sampling mode");
         }
 
         void CaptureViews()
@@ -414,10 +437,19 @@ namespace
             Graph(true, false, capture);
             for (int frame = 0; frame < 63; ++frame)
                 Render();
-            capture->CaptureNextFrame();
-            Render();
-            m_Context.WaitIdle();
-            capture->SaveViews();
+            using View = SurfelGIPass::DebugView;
+            const auto save = [&](View mode, const char* name) {
+                m_Surfel->SetDebugView(mode);
+                capture->CaptureNextFrame();
+                Render();
+                m_Context.WaitIdle();
+                capture->SaveViews(name, mode == View::Disks);
+            };
+            save(View::Disks, "surfels");
+            save(View::Occupancy, "occupancy");
+            save(View::Rays, "rays");
+            save(View::Guiding, "guide");
+            save(View::Noise, "noise");
         }
 
         void Measure(std::ostream& csv)
@@ -473,7 +505,206 @@ namespace
             }
         }
 
-        void Quality(std::ostream& csv)
+        void BudgetSweep()
+        {
+            std::ofstream csv("build/surfel-gi-tests/sponza-budgets.csv");
+            Check(!!csv, "Sponza budget CSV");
+            csv << "budget,frame,request_bin_ms,trace_integrate_ms,sorted,nonempty,singletons,rays_in_bins_ge8,requested,touched,active,dense\n";
+            m_Surfel->EnableStageTimers();
+            Engine::Profiler::SetEnabled(true);
+            Graph(true, true);
+            m_Probe->CountRays();
+            for (int i = 0; i < 48; ++i) Render();
+            for (uint32_t budget : {2048u, 8192u, 32768u, 65536u, 131072u})
+            {
+                m_Surfel->SetRayBudget(budget);
+                std::vector<double> sort, trace, occupied, singles, packed, active, dense;
+                for (int frame = 0; frame < 40; ++frame)
+                {
+                    Render();
+                    if (frame < 16) continue;
+                    const double a = m_Surfel->FreshStageMilliseconds(1);
+                    const double b = m_Surfel->FreshStageMilliseconds(2);
+                    if (a < 0 || b < 0) continue;
+                    m_Context.WaitIdle();
+                    auto blocks = m_Probe->Read();
+                    glm::vec4 bins(0);
+                    for (const auto& p : blocks) bins += p.position;
+                    auto stats = blocks[0].normal;
+                    Check(bins.x == budget && bins.y > 0 && bins.y <= std::min(65536u, budget) &&
+                          bins.z <= bins.y && bins.w <= bins.x && stats.x > 0 && stats.z > 0,
+                          "Invalid production bin counts or active list");
+                    sort.push_back(a);
+                    trace.push_back(b);
+                    occupied.push_back(bins.y);
+                    singles.push_back(bins.z);
+                    packed.push_back(bins.w / budget);
+                    active.push_back(stats.z);
+                    dense.push_back(stats.w);
+                    csv << budget << ',' << frame << ',' << a << ',' << b << ',' << bins.x << ',' << bins.y
+                        << ',' << bins.z << ',' << bins.w << ',' << stats.x << ',' << stats.y << ',' << stats.z
+                        << ',' << stats.w << '\n';
+                }
+                Check(sort.size() >= 20, "Insufficient Sponza budget samples");
+                std::cout << "Budget " << budget << ", median active/dense cells " << Percentile(active,0.5)
+                          << '/' << Percentile(dense,0.5) << ", occupied/singletons " << Percentile(occupied,0.5)
+                          << '/' << Percentile(singles,0.5) << ", rays in bins >=8 " << Percentile(packed,0.5)
+                          << ", request+bin/trace+integrate ms " << Percentile(sort,0.5) << '/'
+                          << Percentile(trace,0.5) << std::endl;
+            }
+            Engine::Profiler::SetEnabled(false);
+        }
+
+        // Motion tests alone also reward frozen, noisy histories. Measure
+        // repeatability across independent cold starts and compare each to
+        // the same solver at four times the budget (not a ground truth).
+        void Convergence()
+        {
+            constexpr int runs = 4;
+            constexpr std::array<int, 4> checkpoints{8, 16, 32, 64};
+            std::vector<Probes> samples(checkpoints.size() * runs);
+            std::vector<glm::dvec4> reference(ProbeCount, glm::dvec4(0));
+            m_Frame->CameraJitterEnabled = false;
+            Graph(true, true);
+            m_Probe->Capture();
+            for (int run = 0; run < runs; ++run)
+            {
+                m_Surfel->Reset();
+                size_t step = 0;
+                for (int frame = 1; frame <= checkpoints.back(); ++frame)
+                {
+                    Render();
+                    if (frame != checkpoints[step]) continue;
+                    m_Context.WaitIdle();
+                    samples[step++ * runs + run] = m_Probe->Read();
+                }
+            }
+            m_Surfel->SetRayBudget(131072);
+            m_Surfel->Reset();
+            for (int frame = 1; frame <= 384; ++frame)
+            {
+                Render();
+                if (frame <= 256 || frame % 16 != 0) continue;
+                m_Context.WaitIdle();
+                auto probes = m_Probe->Read();
+                for (uint32_t i = 0; i < ProbeCount; ++i)
+                    if (probes[i].position.w && probes[i].irradiance.a >= 0.5f)
+                        reference[i] += glm::dvec4(glm::dvec3(probes[i].irradiance), 1);
+            }
+            std::ofstream csv("build/surfel-gi-tests/sponza-convergence.csv");
+            Check(!!csv, "Sponza convergence CSV");
+            csv << "frame,probe,run,r,g,b,reference_r,reference_g,reference_b\n";
+            const glm::dvec3 luma(0.2126, 0.7152, 0.0722);
+            double initialSpread = 0;
+            for (size_t step = 0; step < checkpoints.size(); ++step)
+            {
+                std::vector<double> spread, error;
+                double total = 0, expected = 0;
+                for (uint32_t i = 0; i < ProbeCount; ++i)
+                {
+                    if (reference[i].w != 8) continue;
+                    const glm::dvec3 ref = glm::dvec3(reference[i]) / reference[i].w;
+                    const double refY = glm::dot(luma, ref);
+                    if (refY < 0.025) continue;
+                    const auto* group = samples.data() + step * runs;
+                    if (!std::all_of(group, group + runs, [i](const Probes& p) {
+                        return p[i].position.w && p[i].irradiance.a >= 0.5f;
+                    })) continue;
+                    double sum = 0, squares = 0;
+                    for (int run = 0; run < runs; ++run)
+                    {
+                        const glm::dvec3 rgb(group[run][i].irradiance);
+                        const double y = glm::dot(luma, rgb);
+                        Check(std::isfinite(y) && std::isfinite(refY), "Invalid convergence sample");
+                        sum += y;
+                        squares += y * y;
+                        error.push_back(glm::length(rgb - ref) / glm::length(ref));
+                        csv << checkpoints[step] << ',' << i << ',' << run << ',' << rgb.x << ',' << rgb.y << ','
+                            << rgb.z << ',' << ref.x << ',' << ref.y << ',' << ref.z << '\n';
+                    }
+                    const double mean = sum / runs;
+                    spread.push_back(std::sqrt(std::max(0.0, squares / runs - mean * mean)) / refY);
+                    total += mean;
+                    expected += refY;
+                }
+                Check(spread.size() >= 450, "Insufficient common probes in convergence sweep");
+                const double medianSpread = Percentile(spread, 0.5);
+                const double tailSpread = Percentile(spread, 0.95);
+                const double medianError = Percentile(error, 0.5);
+                const double tailError = Percentile(error, 0.95);
+                std::cout << "Convergence " << checkpoints[step] << " frames, " << spread.size()
+                          << " probes, spread median/p95 " << medianSpread << '/' << tailSpread
+                          << ", RGB error median/p95 " << medianError << '/' << tailError
+                          << ", energy ratio " << total / expected << std::endl;
+                if (step == 0) initialSpread = medianSpread;
+                if (step == checkpoints.size() - 1)
+                    Check(medianSpread < 0.09 && tailSpread < 0.25 && medianSpread < 0.65 * initialSpread &&
+                          medianError < 0.10 && tailError < 0.35 && std::abs(total / expected - 1) < 0.10,
+                          "Unstable cold starts or biased illumination relative to the high-budget run");
+            }
+        }
+
+        void ResolutionSweep()
+        {
+            std::ofstream csv("build/surfel-gi-tests/sponza-resolutions.csv");
+            Check(!!csv, "Sponza resolution CSV");
+            csv << "width,height,view,frame,active,free,spawn_attempts,visible,covered,coverage,median_luminance,offscreen_hits\n";
+            // Include sky exclusions only. The normal motion test follows
+            // previously lit anchors and would miss holes on newly seen faces.
+            bool passed = true;
+            uint32_t giFrame = 0; // The pass keeps its monotonically increasing frame number on reset.
+            for (auto size : {glm::uvec2(1281,721), glm::uvec2(1600,900), glm::uvec2(1920,1080),
+                              glm::uvec2(2560,1440), glm::uvec2(3840,2160)})
+            {
+                m_Size = size;
+                m_Projection = glm::perspectiveRH_ZO(glm::radians(55.f), float(size.x) / size.y, 0.05f, 80.f);
+                Graph(true, true);
+                for (int side = 0; side < 3; ++side)
+                {
+                    glm::vec3 eye = Eye, target = Target;
+                    if (side == 1) { eye.x = -eye.x; target.x = -target.x; }
+                    for (int frame = 1; frame <= 64; ++frame)
+                    {
+                        m_Probe->Capture(++giFrame);
+                        Render(eye, target);
+                        if (frame != 1 && frame != 8 && frame != 32 && frame != 64) continue;
+                        m_Context.WaitIdle();
+                        auto p = m_Probe->Read();
+                        int covered = 0;
+                        auto pool = p[0].pool;
+                        pool.w = 0;
+                        std::vector<double> luminance;
+                        for (const auto& q : p)
+                        {
+                            pool.w += q.pool.w;
+                            if (q.position.w == 0) continue;
+                            Check(std::isfinite(Luminance(q)) && q.irradiance.a >= 0 && q.irradiance.a <= 1,
+                                  "Invalid GI sample in resolution sweep");
+                            if (q.irradiance.a >= 0.5f) ++covered;
+                            luminance.push_back(Luminance(q) * q.irradiance.a);
+                        }
+                        Check(luminance.size() >= 300, "Insufficient visible points in resolution sweep");
+                        const double fraction = double(covered) / luminance.size();
+                        const double median = Percentile(luminance, 0.5);
+                        csv << size.x << ',' << size.y << ',' << side << ',' << frame << ','
+                            << pool.x << ',' << pool.y << ',' << pool.z << ','
+                            << luminance.size() << ',' << covered << ',' << fraction << ',' << median << ',' << pool.w << '\n';
+                        if (frame == 32) passed &= fraction >= 0.90;
+                        if (frame == 64)
+                        {
+                            std::cout << "Resolution " << size.x << 'x' << size.y << ", view " << side << ", active/free/spawn "
+                                      << pool.x << '/' << pool.y << '/' << pool.z << ", offscreen " << pool.w
+                                      << ", coverage " << fraction << ", luminance " << median << std::endl;
+                            if (side) passed &= pool.w > 0;
+                            passed &= fraction >= 0.95 && median > 0.02;
+                        }
+                    }
+                }
+            }
+            Check(passed, "Lost coverage after a resolution increase or camera cut");
+        }
+
+        void Quality(std::ostream& csv, bool preview = false)
         {
             Graph(true, true);
             m_Probe->Capture();
@@ -481,8 +712,33 @@ namespace
                 Render();
             m_Context.WaitIdle();
             const auto reference = m_Probe->Read();
+            if (preview)
+            {
+                size_t slots = 0, visible = 0, covered = 0;
+                for (auto [id, binding] : m_Scene->m_Registry.view<Component::MeshRender>().each())
+                {
+                    const auto model = My_map::GetModel(binding.ModelPath);
+                    Check(model && binding.materials.size() == model->meshes.size(), "Missing preview slots");
+                    for (size_t i = 0; i < binding.materials.size(); ++i)
+                    {
+                        const auto& mat = binding.materials[i];
+                        const auto tint = Engine::MaterialLibrary::DefaultMeshColor(static_cast<int>(i));
+                        Check(mat && mat->GetName() == "ModelPreview" && mat->GetVec4("u_BaseColor") == glm::vec4(tint, 1),
+                            "Lost a submesh preview material or tint");
+                    }
+                    slots += binding.materials.size();
+                }
+                for (const auto& probe : reference)
+                    if (probe.position.w > 0)
+                    {
+                        ++visible;
+                        if (probe.irradiance.a >= 0.5f) ++covered;
+                    }
+                std::cout << "ModelPreview slots " << slots << ", covered/visible " << covered << '/' << visible << std::endl;
+                Check(slots > 1 && visible > ProbeCount / 2 && covered >= 0.98 * visible, "Missing imported preview surfaces");
+            }
             m_Probe->Follow(reference, ProbeCount);
-            std::ofstream detail(MotionPath);
+            std::ofstream detail(preview ? "build/surfel-gi-tests/sponza-preview-motion.csv" : m_MotionPath);
             Check(!!detail, "Sponza motion CSV");
             detail << "frame,probe,offset,x,y,z,moved_x,moved_y,moved_z,reference,current,reference_coverage,current_coverage\n";
             std::vector<double> errors;
@@ -518,6 +774,8 @@ namespace
             std::cout << "Motion common probe samples " << errors.size() << ", relative luminance median/p95 "
                       << Percentile(errors, 0.5) << '/' << Percentile(errors, 0.95)
                       << ", worst coverage " << worstCoverage << '\n';
+            Check(worstCoverage >= 0.98 && Percentile(errors, 0.5) < 0.04 && Percentile(errors, 0.95) < 0.30,
+                  "Camera motion lost coverage or caused excessive indirect-light changes");
 
             const auto before = m_Probe->Read();
             auto luminance = [&](const Probes& after)
@@ -613,18 +871,23 @@ namespace
         Ref<Scene> m_Scene;
         Ref<RGFrameData> m_Frame;
         Ref<SurfelGIPass> m_Surfel;
+        const char* m_MotionPath;
+        uint32_t m_LightcutSize = 0;
         Ref<ProbePass> m_Probe;
+        glm::uvec2 m_Size{Width, Height};
         SceneCamera m_Camera;
         glm::mat4 m_Projection;
         RenderGraph m_Graph;
     };
 
-    void Run(RHIContext& context, const std::filesystem::path& path, bool capture)
+    void Run(RHIContext& context, const std::filesystem::path& path, std::string_view mode)
     {
+        const bool multiBounce = mode != "--single-bounce";
         auto scene = CreateRef<Scene>();
         auto shader = RHIShader::Create("res/shaders/GBuffer.shader");
         Check(!!shader, "Deferred material shader unavailable");
-        LoadSponza(*scene, shader, std::filesystem::absolute(path).lexically_normal());
+        const bool preview = mode == "--model-preview";
+        LoadSponza(*scene, shader, std::filesystem::absolute(path).lexically_normal(), preview);
         auto sun = scene->CreateEntity("Sun");
         auto& sunLight = sun.AddComponent<Component::Light>();
         sunLight.Intensity = 3;
@@ -640,27 +903,56 @@ namespace
             light.Intensity = 45;
             light.Params.Attenuation = {16, 0.5f, {0, 0}};
         }
-        Benchmark benchmark(context, scene);
+        const bool lightcuts = mode == "--lightcuts";
+        Benchmark benchmark(context, scene, multiBounce, lightcuts);
         std::filesystem::create_directories("build/surfel-gi-tests");
-        if (capture)
+        if (preview)
+        {
+            std::ofstream csv("build/surfel-gi-tests/sponza-preview.csv");
+            Check(!!csv, "Preview CSV could not be created");
+            csv << "test,frame_or_probe,value,secondary\n";
+            benchmark.Quality(csv, true);
+            std::cout << "Sponza ModelPreview motion and relighting passed" << std::endl;
+            return;
+        }
+        if (mode == "--convergence")
+        {
+            benchmark.Convergence();
+            return;
+        }
+        if (mode == "--resolution-sweep")
+        {
+            benchmark.ResolutionSweep();
+            return;
+        }
+        if (mode == "--budget-sweep")
+        {
+            benchmark.BudgetSweep();
+            return;
+        }
+        if (mode == "--capture-views")
         {
             benchmark.CaptureViews();
             return;
         }
-        std::ofstream csv(OutputPath);
+        const char* outputPath = lightcuts ? "build/surfel-gi-tests/sponza-lightcuts.csv" :
+            (multiBounce ? "build/surfel-gi-tests/sponza.csv" : "build/surfel-gi-tests/sponza-single.csv");
+        std::ofstream csv(outputPath);
         Check(!!csv, "Sponza CSV could not be created");
         csv << "test,frame_or_probe,value,secondary\n";
         benchmark.Measure(csv);
         benchmark.Quality(csv);
         benchmark.ThinWall(shader, csv);
-        std::cout << "Sponza samples: " << OutputPath << '\n';
+        std::cout << "Sponza samples: " << outputPath << std::endl;
     }
 }
 
 int main(int argc, char** argv) try
 {
-    Check(argc == 2 || (argc == 3 && std::string_view(argv[2]) == "--capture-views"),
-          "Usage: VulkanSurfelGISponza path-to-sponza.obj [--capture-views]");
+    const std::string_view mode = argc == 3 ? argv[2] : "";
+    Check(argc == 2 || (argc == 3 && (mode == "--model-preview" || mode == "--capture-views" || mode == "--single-bounce" ||
+          mode == "--lightcuts" || mode == "--budget-sweep" || mode == "--resolution-sweep" || mode == "--convergence")),
+          "Usage: VulkanSurfelGISponza path-to-sponza.obj [--model-preview|--capture-views|--single-bounce|--lightcuts|--budget-sweep|--resolution-sweep|--convergence]");
     Engine::Log::Init();
     std::unique_ptr<Engine::Window> window(Engine::Window::Create({"Sponza Surfel GI validation", 320, 240}));
     auto context = RHIContext::Create(static_cast<GLFWwindow*>(window->GetWindow()));
@@ -668,7 +960,7 @@ int main(int argc, char** argv) try
     try
     {
         Check(RHIRayTracingScene::IsSupported(), "Sponza validation requires Vulkan Ray Query");
-        Run(*context, argv[1], argc == 3);
+        Run(*context, argv[1], mode);
     }
     catch (const std::exception& error)
     {

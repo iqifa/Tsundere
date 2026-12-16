@@ -20,10 +20,12 @@ layout(std140, binding = 2) uniform PerFrame_Camera
 };
 
 layout(location = 0) out vec3 v_Normal;
+layout(location = 1) out vec3 v_Position;
 
 void main()
 {
     gl_Position = jitteredViewProj * pc.model * vec4(aPos, 1.0);
+    v_Position = (pc.model * vec4(aPos, 1.0)).xyz;
     v_Normal = mat3(transpose(inverse(pc.model))) * aNormal;
 }
 
@@ -31,8 +33,12 @@ void main()
 #version 430 core
 
 #include "include/SceneTextures.glsl"
+#ifdef TS_VULKAN
+#include "include/SurfelProbes.glsl"
+#endif
 
 layout(location = 0) in vec3 v_Normal;
+layout(location = 1) in vec3 v_Position;
 layout(location = 0) out vec4 FragColor;
 
 layout(std140, binding = 1) uniform PerFrame_Geometry
@@ -65,4 +71,8 @@ void main()
     vec3 background = SampleOpaqueColor(refractedUV).rgb;
     vec3 tint = mix(u_Tint.rgb, vec3(0.3, 0.8, 1.0), 0.5);
     FragColor = vec4(background * tint + 0.05 * lightColor.rgb, 0.5 * u_Tint.a);
+#ifdef TS_VULKAN
+    if (u_Tint.a > 0.0)
+        FragColor.rgb += tint * SampleSurfelProbes(v_Position, normalize(v_Normal));
+#endif
 }

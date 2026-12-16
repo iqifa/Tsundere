@@ -2,7 +2,7 @@
 setlocal
 cd /d "%~dp0.."
 if "%~1"=="" (
-    echo Usage: %~nx0 path-to-sponza.obj [--capture-views]
+    echo Usage: %~nx0 path-to-sponza.obj [--model-preview or --capture-views or --single-bounce or --lightcuts or --budget-sweep or --resolution-sweep or --convergence]
     exit /b 1
 )
 if not defined VULKAN_SDK set "VULKAN_SDK=C:\VulkanSDK\1.4.357.0"

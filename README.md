@@ -20,12 +20,16 @@
 
 ### Surfel GI（实验功能）
 
-本分支实现基于 GIBS 的单次漫反射间接光，覆盖 Vulkan Deferred 的不透明表面。使用支持 Ray Query 的 Vulkan 设备，在编辑器的 **Render Pass Manager** 中启用 `Gbuffer` 和 `DeferredLight`、关闭 `PathTrace`，再打开 **Surfel GI**。它不要求打开 **Ray Query Shadows**。**Surfel rays per frame** 默认 32,768；Surfel GI 激活时暂停应用烘焙 Lightmap，不支持 OpenGL 或前向路径。
+在支持 Ray Query 的 Vulkan 设备上，打开编辑器 **Render Pass Manager**，启用 `Gbuffer` 和 `DeferredLight`，关闭 `PathTrace`，再打开 **Surfel GI**。GI 独立于 **Ray Query Shadows**，激活时暂停应用烘焙 Lightmap。
 
-在视口 **Preview** 选择 **Surfel GI (irradiance)** 查看间接光，或选择 **Surfel disks** 查看圆盘。两张 Sponza GPU 实拍见 [调试视图](doc/SurfelGI-Implementation.md#6-gi-与-surfel-调试视图)。
+- 导入模型的默认材质 `ModelPreview` 在延迟视图自动写入 G-buffer。显式指定 `#render_pass forward` 的自定义不透明材质仍走前向绘制，详见[材质与 GI](doc/SurfelGI-Implementation.md#导入模型与渲染通道)。
+- **Multi-bounce diffuse** 与 **Surfel ray guiding** 默认开启，分别可切换为单次反射和纯余弦采样。**Surfel rays per frame** 默认 32,768。
+- 多灯场景默认在最多八个候选中选一盏测试可见性。启用 **Stochastic Lightcuts** 后可调 **Lights per hit**，每次命中最多采样 2–8 盏灯，初始为 4。
+- 漫反射在有覆盖的表面之间逐帧传播。离屏表面有贡献时可以保留历史。刚体和蒙皮三角形支持锚点跟随，运行时用 `MeshRender::SetSkinningPalette` 提供姿态。
+- 内置透明材质使用四级球谐探针接收光照。内置 GBuffer 材质通过 `u_AlphaCutoff` 控制镂空。
+- 视口 **Preview** 可显示间接光、圆盘、每格成员数、逐圆盘射线数、引导权重及下一帧分配射线用的相对噪声。查看 [Sponza 实拍](doc/SurfelGI-Implementation.md#6-调试视图)。
 
-- [当前实现与 Vulkan 验证](doc/SurfelGI-Implementation.md)：空间分格、单半球径向深度、射线分桶、测试入口及当前 Sponza 指标。
-- [旧原型的 Sponza 验证（历史）](doc/SurfelGI-Sponza-Validation.md)：固定分层缓存版本的数据，不代表当前 GIBS。
+[当前实现及复测方法](doc/SurfelGI-Implementation.md) · [Issue #5 改动前审查](doc/SurfelGI-GIBS-Audit.md) · [固定分层缓存原型的历史数据](doc/SurfelGI-Sponza-Validation.md)
 
 参考项目:[The Cherno](https://www.youtube.com/@TheCherno)、[LearnOpenGL](https://learnopengl-cn.github.io/)
 

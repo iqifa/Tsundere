@@ -16,7 +16,10 @@ vec2 MaterialUV(vec2 uv, vec4 tilingOffset) {
 // Level zero is shared with PT (which has no raster derivatives). Decode BEFORE
 // filtering, matching a hardware sRGB sampler, including wrap/border behavior.
 vec4 MaterialSampleBaseColor(sampler2D tex, vec2 uv, uint flags) {
-    if ((flags & 1u) == 0u || (flags & 2u) != 0u)
+    // Hardware bilinear weights may be quantized. Interpolate the decoded
+    // texel centers with the same fractional UV as PT_SampleBaseColor,
+    // including for native sRGB and alpha-tested materials.
+    if ((flags & 2u) != 0u)
         return MaterialDecodeTexel(textureLod(tex, uv, 0.0), flags);
     vec2 size = vec2(textureSize(tex, 0));
     vec2 p = uv * size - 0.5;

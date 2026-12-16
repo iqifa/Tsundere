@@ -657,6 +657,8 @@ void VulkanContext::createLogicalDevice()
     VkPhysicalDeviceFeatures enabledFeatures{};
     enabledFeatures.fillModeNonSolid = supportedFeatures.features.fillModeNonSolid;
     enabledFeatures.shaderStorageImageExtendedFormats = supportedFeatures.features.shaderStorageImageExtendedFormats;
+    enabledFeatures.fragmentStoresAndAtomics = supportedFeatures.features.fragmentStoresAndAtomics;
+    m_FragmentAtomics = enabledFeatures.fragmentStoresAndAtomics == VK_TRUE;
 
     VkPhysicalDeviceFeatures2 features2{};
     features2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;

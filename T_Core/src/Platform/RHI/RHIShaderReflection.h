@@ -64,6 +64,13 @@ struct ShaderReflection
     // `uniform DrawPush { ... } pc`). Members carry the SPIR-V offset, which
     // is the same layout Vulkan copies with vkCmdPushConstants.
     std::vector<ShaderBlock>        PushConstants;
+    // Simple scalar/vector vertex inputs. Keep the original layout for
+    // unreflected programs, composite attributes and locations above 31.
+    uint32_t VertexInputMask = UINT32_MAX;
+    bool UsesVertexInput(uint32_t location) const
+    {
+        return location >= 32u || (VertexInputMask & (1u << location)) != 0u;
+    }
 
     const ShaderBlock* FindUniformBlock(uint32_t binding, uint32_t set = 0) const
     {
@@ -87,5 +94,5 @@ private:
 
 inline bool IsSceneTexture(const std::string& name)
 {
-    return name == "u_OpaqueColor" || name == "u_OpaqueDepth";
+    return name == "u_OpaqueColor" || name == "u_OpaqueDepth" || name == "u_SurfelProbes";
 }

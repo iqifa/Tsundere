@@ -74,6 +74,23 @@ try {
             Require(CompileShaderFile(path,target).Success,path);
     // Reject the old four-target ABI, a wrong type, and an extra target.
     std::filesystem::create_directories("build/gbuffer-tests");
+    {
+        const auto gbuffer = CompileShaderFile("res/shaders/GBuffer.shader",ShaderTarget::Vulkan);
+        Require(gbuffer.Success && gbuffer.Reflection.UsesVertexInput(0) && gbuffer.Reflection.UsesVertexInput(4) &&
+                !gbuffer.Reflection.UsesVertexInput(5) && !gbuffer.Reflection.UsesVertexInput(6),
+                "Pre-skinned GBuffer consumed the bone streams");
+        const std::string path = "build/gbuffer-tests/skin-input.shader";
+        std::ofstream file(path);
+        file << "#shader vertex\n#version 450 core\n"
+                "layout(location=0) in vec3 p; layout(location=5) in ivec4 ids; layout(location=6) in vec4 weights;\n"
+                "void main(){gl_Position=vec4(p + float(ids.x)*weights.x,1);}\n"
+                "#shader fragment\n#version 450 core\nlayout(location=0) out vec4 c; void main(){c=vec4(1);}\n";
+        file.close();
+        const auto custom = CompileShaderFile(path,ShaderTarget::Vulkan);
+        Require(custom.Success && !custom.Reflection.UsesVertexInput(4) &&
+                custom.Reflection.UsesVertexInput(5) && custom.Reflection.UsesVertexInput(6),
+                "Custom shader lost sparse bone streams");
+    }
     for (int bad = 0; bad < 3; ++bad) {
         const std::string path = "build/gbuffer-tests/invalid.shader";
         std::ofstream file(path);

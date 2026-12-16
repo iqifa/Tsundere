@@ -34,6 +34,10 @@ public:
 	void Setup(RenderGraphBuilder& builder) override
 	{
 		m_SceneColor = {};
+		m_Probes = builder.ReadTexture("SurfelGI.Probes");
+		m_ProbeUsage = builder.ReadBuffer("SurfelGI.ProbeUsage");
+		if (m_ProbeUsage.id != InvalidResourceId)
+			builder.WriteBuffer(m_ProbeUsage);
 		m_BaseColor = builder.ReadTexture("TAA.SceneColor");
 		m_StableProjection = m_BaseColor.id != InvalidResourceId;
 		if (m_StableProjection)
@@ -147,6 +151,12 @@ public:
 			textures.iblIrradiance = maps.irradianceMap;
 			textures.iblBrdfLUT = maps.brdfLUT.get();
 		}
+		if (m_FrameData->SurfelProbeFeedback && m_Probes.id != InvalidResourceId &&
+			m_ProbeUsage.id != InvalidResourceId && context.GetBuffer(m_ProbeUsage) == m_FrameData->SurfelProbeFeedback.get())
+		{
+			textures.surfelProbes = context.GetTexture(m_Probes);
+			textures.surfelFeedback = m_FrameData->SurfelProbeFeedback;
+		}
 		m_MeshRenderer.UploadFrame(*m_Scene, *m_FrameData, textures.shadow, m_StableProjection);
 		for (const auto& item : items)
 			m_MeshRenderer.Draw(cmd, *item.mesh, item.material, item.model, item.previous, textures);
@@ -157,6 +167,8 @@ private:
 	Ref<RGFrameData> m_FrameData;
 	ForwardMeshRenderer m_MeshRenderer;
 	RGTextureHandle m_ShadowMap;
+	RGTextureHandle m_Probes;
+	RGBufferHandle m_ProbeUsage;
 	bool m_StableProjection = false;
 	RGTextureHandle m_BaseColor;
 	RGTextureHandle m_OpaqueDepth;

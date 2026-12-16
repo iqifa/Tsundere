@@ -18,10 +18,20 @@
 #define PT_BINDING_TLAS 13
 layout(binding = PT_BINDING_TLAS) uniform accelerationStructureEXT u_TLAS;
 
-// 实例全部带 FORCE_OPAQUE + TRIANGLE_FACING_CULL_DISABLE（见 VulkanRayTracingScene），
-// 所以不会产生需要着色器确认的候选命中：Proceed 循环结束后 committed hit 即最近有效命中。
-// 以后支持 alpha cutout 时，在循环里对 gl_RayQueryCandidateIntersectionTriangleEXT
-// 做透明度测试后 rayQueryConfirmIntersectionEXT。
+// Ray flags take precedence over the TLAS opaque flag. Only request candidates
+// when the GI scene actually has masked materials.
+uint PT_QueryFlags()
+{
+#ifdef TS_SURFEL_TRACE
+    if ((u_Geometry.w & 2u) != 0u)
+        return gl_RayFlagsNoOpaqueEXT;
+#endif
+    return gl_RayFlagsOpaqueEXT;
+}
+
+#ifdef TS_SURFEL_TRACE
+#include "SurfelCoverage.glsl"
+#endif
 bool PT_IntersectScene(PTRay ray, out PTHit hit)
 {
     hit.t = ray.tMax;
@@ -31,10 +41,16 @@ bool PT_IntersectScene(PTRay ray, out PTHit hit)
     hit.bary = vec2(0.0);
 
     rayQueryEXT q;
-    rayQueryInitializeEXT(q, u_TLAS, gl_RayFlagsOpaqueEXT, PT_RAY_INSTANCE_MASK,
+    rayQueryInitializeEXT(q, u_TLAS, PT_QueryFlags(), PT_RAY_INSTANCE_MASK,
                           ray.origin, ray.tMin, ray.direction, ray.tMax);
     while (rayQueryProceedEXT(q))
     {
+#ifdef TS_SURFEL_TRACE
+        if (rayQueryGetIntersectionTypeEXT(q, false) == gl_RayQueryCandidateIntersectionTriangleEXT &&
+            PT_Covered(uint(rayQueryGetIntersectionInstanceIdEXT(q, false)),
+                uint(rayQueryGetIntersectionPrimitiveIndexEXT(q, false)), rayQueryGetIntersectionBarycentricsEXT(q, false)))
+            rayQueryConfirmIntersectionEXT(q);
+#endif
     }
 
     if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionTriangleEXT)
@@ -53,10 +69,16 @@ bool PT_Occluded(PTRay ray)
 {
     rayQueryEXT q;
     rayQueryInitializeEXT(q, u_TLAS,
-        gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT,
+        PT_QueryFlags() | gl_RayFlagsTerminateOnFirstHitEXT,
         PT_RAY_INSTANCE_MASK, ray.origin, ray.tMin, ray.direction, ray.tMax);
     while (rayQueryProceedEXT(q))
     {
+#ifdef TS_SURFEL_TRACE
+        if (rayQueryGetIntersectionTypeEXT(q, false) == gl_RayQueryCandidateIntersectionTriangleEXT &&
+            PT_Covered(uint(rayQueryGetIntersectionInstanceIdEXT(q, false)),
+                uint(rayQueryGetIntersectionPrimitiveIndexEXT(q, false)), rayQueryGetIntersectionBarycentricsEXT(q, false)))
+            rayQueryConfirmIntersectionEXT(q);
+#endif
     }
     return rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT;
 }

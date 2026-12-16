@@ -3,8 +3,8 @@
 
 // Multi-scale mean estimator, Ray Tracing Gems chapter 25, PDF pp. 26–27.
 // Bootstrap the statistics from actual samples before clipping outliers.
-void UpdateSurfelMean(vec3 batch, vec3 batchVariance, uint previous, uint count, float editBlend,
-                      inout vec4 longTerm, inout vec4 shortTerm, inout vec3 variance)
+float UpdateSurfelMean(vec3 batch, vec3 batchVariance, uint previous, uint count, float editBlend,
+                      inout vec4 longTerm, inout vec4 shortTerm, inout vec3 variance, float gainFloor)
 {
     if (previous < 16u)
     {
@@ -13,7 +13,7 @@ void UpdateSurfelMean(vec3 batch, vec3 batchVariance, uint previous, uint count,
         longTerm.rgb += weight * delta;
         variance = mix(variance, batchVariance + delta * (batch - longTerm.rgb), weight);
         shortTerm.rgb = longTerm.rgb;
-        return;
+        return weight;
     }
 
     vec3 sigma = sqrt(max(variance, vec3(1e-5)));
@@ -34,7 +34,9 @@ void UpdateSurfelMean(vec3 batch, vec3 batchVariance, uint previous, uint count,
     float blend = max(1.0 / 256.0, catchUp) * longTerm.a;
     float noiseReduction = clamp(0.5 * dot(luma, shortTerm.rgb / sigma), 1.0 / 32.0, 1.0);
     longTerm.a = mix(longTerm.a, noiseReduction, 0.1);
-    longTerm.rgb = mix(longTerm.rgb, batch, max(blend * confidence, editBlend));
+    float gain = clamp(max(blend * confidence, max(editBlend, gainFloor)), 0.0, 1.0);
+    longTerm.rgb = mix(longTerm.rgb, batch, gain);
+    return gain;
 }
 
 #endif

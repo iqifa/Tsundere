@@ -5,6 +5,9 @@
 #include <unordered_map>
 #include <vector>
 
+class RHIPipeline;
+class RHIDescriptorSet;
+
 // ---------------------------------------------------------------------------
 // VulkanRayTracingScene — VK_KHR_acceleration_structure 的 BLAS / TLAS（增量）
 //
@@ -32,7 +35,8 @@ public:
 	~VulkanRayTracingScene() override;
 
 	bool Update(const BVHSceneData& flatGeometry, const std::vector<uint64_t>& blasKeys,
-		const std::vector<BVHBLASHint>& hints, const std::vector<uint8_t>& materialMasks = {}) override;
+		const std::vector<BVHBLASHint>& hints, const std::vector<uint8_t>& materialMasks = {},
+		const RHISkinningBatch& skin = {}) override;
 	void Clear() override;
 	bool IsValid() const override { return m_TLAS != VK_NULL_HANDLE; }
 	const RHIRayTracingBuildStats& GetStats() const override { return m_Stats; }
@@ -70,6 +74,10 @@ private:
 	std::unordered_map<uint64_t, CachedBLAS> m_BLASCache;   // BVHBuilder BLAS 键 → BLAS
 	VkAccelerationStructureKHR m_TLAS = VK_NULL_HANDLE;
 	DeviceBuffer m_TLASStorage;
+
+	void RecordSkinning(VkCommandBuffer cmd, const BVHSceneData& geometry, const RHISkinningBatch& skin);
+	Ref<RHIPipeline> m_SkinPipeline;
+	std::vector<Ref<RHIDescriptorSet>> m_SkinSets;
 
 	RHIRayTracingBuildStats m_Stats;
 };

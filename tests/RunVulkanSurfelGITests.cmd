@@ -14,5 +14,5 @@ if errorlevel 1 (
 if not exist build\surfel-gi-tests mkdir build\surfel-gi-tests
 cl /nologo /utf-8 /std:c++17 /EHsc /MDd /DT_PLATFORM_WINDOWS /DVulkan_For_Render /DENABLE_PT_DIRTY_VALIDATION=1 /D"IMGUI_API=__declspec(dllimport)" /I T_Core/src /I T_Core/vender /I T_Tool/include /I T_UI/include /I Dependence/include /I "%VULKAN_SDK%/Include" tests/VulkanSurfelGITests.cpp /Fo:build/surfel-gi-tests/ /Fe:bin/VulkanSurfelGITests.exe /link bin/T_Core.lib /LIBPATH:"%VULKAN_SDK%/Lib" vulkan-1.lib user32.lib gdi32.lib shell32.lib
 if errorlevel 1 exit /b 1
-bin\VulkanSurfelGITests.exe
+bin\VulkanSurfelGITests.exe %*
 exit /b %errorlevel%
