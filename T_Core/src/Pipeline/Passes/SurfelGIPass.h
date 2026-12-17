@@ -287,7 +287,8 @@ public:
 		ubo.invViewProj = glm::inverse(camera.JitteredViewProj);
 		ubo.viewProj = camera.JitteredViewProj;
 		ubo.view = camera.View;
-		ubo.camera = glm::inverse(camera.View)[3];
+		const glm::mat4 inverseView = glm::inverse(camera.View);
+		ubo.camera = inverseView[3];
 		ubo.gridOrigin = glm::vec4(glm::round(glm::vec3(ubo.camera) / 0.16f) * 0.16f, 0);
 		// A known edit accelerates the estimator without invalidating coverage.
 		const uint32_t editAge = m_LastLightingEdit ? m_FrameNumber + 1u - m_LastLightingEdit : UINT32_MAX;
@@ -353,14 +354,30 @@ public:
 		{
 			cmd.ResourceBarrier(BarrierFlags::StorageBuffer);
 			BeginTiming(0, cmd);
-			Bind(cmd, m_Pipeline);
-			Dispatch(cmd, Clear, BinCount / 64);
 			Bind(cmd, m_ScreenPipeline);
 			Dispatch(cmd, Reconstruct, (m_Width + 7) / 8, (m_Height + 7) / 8);
+
+			// Check the leading edge against the last completed grid before clearing
+			// its lists. Save new anchors and wake cold contributors.
+			uint32_t ahead = 0;
+			if (!m_Reset && camera.HistoryValid && ubo.projection.y > 0.5f)
+			{
+				const glm::ivec2 span = LookaheadTiles(camera, -inverseView[2]);
+				ahead = std::min(LookaheadLimit, glm::abs(span.x) * m_Tiles.y + glm::abs(span.y) * m_Tiles.x);
+				if (ahead)
+				{
+					Bind(cmd, m_TracePipeline);
+					Dispatch(cmd, FindAhead, (ahead + 63) / 64, 1, true, span.x, span.y, ahead);
+				}
+			}
 			Bind(cmd, m_Pipeline);
+			Dispatch(cmd, Clear, BinCount / 64);
 			Dispatch(cmd, RebuildGrid, Capacity / 64);
 			Bind(cmd, m_TracePipeline);
 			Dispatch(cmd, Spawn, (m_Tiles.x * m_Tiles.y + 63) / 64);
+			// Always give ordinary G-buffer gaps first choice of the free slots.
+			if (ahead)
+				Dispatch(cmd, SpawnAhead, (ahead + 63) / 64, 1, true, ahead);
 			Bind(cmd, m_Pipeline);
 			Dispatch(cmd, PrepareGrid, 1);
 			cmd.ResourceBarrier(BarrierFlags::IndirectCommand);
@@ -541,13 +558,33 @@ private:
 		FilterAndAccumulate = 17, Reconstruct = 18, Visualize = 19, ClearVisualization = 20,
 		PrepareGrid = 21, ScanGridCells = 22, ScanGridBlocks = 23, ScanGridSuperblocks = 24,
 		FinalizeGrid = 25, ScatterGrid = 26, CellMeans = 27, TrainGuide = 28, PrepareRays = 29,
-		TraceProbes = 30, BuildDenseGrid = 31
+		TraceProbes = 30, BuildDenseGrid = 31, FindAhead = 32, SpawnAhead = 33
 	};
 
-	static void Dispatch(RHICommandBuffer& cmd, Stage stage, uint32_t x, uint32_t y = 1, bool barrier = true,
-		uint32_t parameter = 0, uint32_t view = 0)
+	glm::ivec2 LookaheadTiles(const RGFrameData::CameraFrame& camera, glm::vec4 forward) const
 	{
-		const glm::uvec4 constants(stage, parameter, view, 0);
+		// A direction (w=0) and unjittered transforms isolate turning from
+		// translation and TAA. A cut has no useful leading edge.
+		const glm::vec4 prior = camera.PrevViewProj * forward;
+		if (prior.w <= 0.5f)
+			return glm::ivec2(0);
+		const glm::vec2 delta = glm::vec2(prior) / prior.w - glm::vec2(camera.ViewProj * forward);
+		auto extent = [](float shift, float scale, int tiles) {
+			// Angular motion at the edge is faster by 1 + tan(half FOV)^2.
+			const float step = 0.5f * tiles * glm::abs(shift) * (1.0f + 1.0f / (scale * scale));
+			if (step < 0.01f)
+				return 0;
+			const int width = glm::clamp(int(glm::ceil(12.0f * step)), 2, std::max(2, tiles / 2));
+			return shift < 0 ? -width : width;
+		};
+		return {extent(delta.x, camera.Projection[0][0], m_Tiles.x),
+			extent(delta.y, camera.Projection[1][1], m_Tiles.y)};
+	}
+
+	static void Dispatch(RHICommandBuffer& cmd, Stage stage, uint32_t x, uint32_t y = 1, bool barrier = true,
+		uint32_t parameter = 0, uint32_t view = 0, uint32_t count = 0)
+	{
+		const glm::uvec4 constants(stage, parameter, view, count);
 		cmd.PushConstants(&constants, sizeof(constants));
 		cmd.Dispatch(x, y, 1);
 		if (barrier)
@@ -581,6 +618,7 @@ private:
 	static_assert(sizeof(FrameData) == 288, "Must match SurfelGI.shader");
 	// The storage layouts match the shader's std430 declarations.
 	static constexpr uint32_t Capacity = 32768;
+	static constexpr uint32_t LookaheadLimit = 2048;
 	static constexpr uint32_t ActiveOffset = 4 * sizeof(glm::uvec4);
 	static constexpr uint32_t IndirectBytes = ActiveOffset + sizeof(glm::uvec4);
 	static constexpr uint32_t ProbeLevels = 4, ProbesPerLevel = 512;
@@ -596,7 +634,7 @@ private:
 	static constexpr uint32_t BinCount = 65536;
 	static constexpr uint32_t MaxRayBudget = 131072;
 	static constexpr uint32_t PoolBytes = Capacity * 96;
-	static constexpr uint32_t GridBytes = (2 * GridCells + Capacity * GridLinks) * sizeof(uint32_t);
+	static constexpr uint32_t GridBytes = (2 * GridCells + Capacity * GridLinks) * sizeof(uint32_t) + sizeof(glm::vec4);
 	static constexpr uint32_t GridBlocks = (GridCells + 63) / 64;
 	static constexpr uint32_t GridBuildBytes = (GridCells + Capacity * (GridLinks + 1) +
 		GridBlocks + (GridBlocks + 63) / 64 + DenseSlots + DenseCells) * sizeof(uint32_t);
@@ -604,7 +642,8 @@ private:
 	static constexpr uint32_t AtlasWidth = 256 * 4, AtlasHeight = (Capacity / 256) * 4;
 	static constexpr uint32_t BatchBytes = Capacity * sizeof(glm::vec4) * 2;
 	static constexpr uint32_t RayBytes = MaxRayBudget * 64;
-	static constexpr uint32_t AnchorBytes = Capacity * 16;
+	// Binding 30 holds the anchors and lighting normals, then the lookahead scratch.
+	static constexpr uint32_t AnchorBytes = Capacity * (16 + sizeof(glm::vec4)) + LookaheadLimit * 16;
 	static constexpr uint32_t GuideBytes = Capacity * (2 * 36 + 1) * sizeof(uint32_t);
 	static constexpr uint32_t BinBytes = (2 * BinCount + BinCount / 64) * sizeof(uint32_t);
 
