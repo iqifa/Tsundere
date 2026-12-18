@@ -1,10 +1,10 @@
 // Estimate the footprint when the hit reaches the viewport. Using its
 // current, more oblique view depth would plant too many undersized disks.
-float ArrivalRadius(vec3 p, vec2 ndc)
+float ArrivalRadius(vec3 p, vec3 n, vec2 ndc)
 {
     vec2 edge = clamp(ndc, -1.0, 1.0) * (0.5 * u_Environment.x * vec2(u_Config.yz));
     float depth = length(p - u_Camera.xyz) * inversesqrt(1.0 + dot(edge, edge));
-    return SurfelRadius(p, depth * u_Environment.x);
+    return SurfelRadius(p, n, depth * u_Environment.x);
 }
 
 void FindAhead(uint index)
@@ -26,7 +26,10 @@ void FindAhead(uint index)
     uint height = alongX ? u_Frame.w : u_Frame.z;
     tap = alongX ? tap : tap - horizontal;
     float lane = (float(tap % height) + PT_Rand(rng)) / float(height);
-    float inset = float(tap / height) + PT_Rand(rng) - 0.14 * float(width);
+    // Spend a quarter of taps just inside the edge. Space the remaining
+    // taps progressively farther apart towards the end of the prediction.
+    float t = (float(tap / height) + PT_Rand(rng)) / float(width) - 0.25;
+    float inset = float(width) * t * (t < 0.0 ? 0.4 : 0.6 + 0.8 * t);
     float margin = inset / float(alongX ? u_Frame.z : u_Frame.w);
     // When yaw and pitch change together, extend each strip into its
     // half of the incoming corner. The in-view taps stay on the G-buffer.
@@ -69,11 +72,16 @@ void FindAhead(uint index)
             return;
     }
 
-    float radius = ArrivalRadius(p, ndc);
+    float radius = ArrivalRadius(p, n, ndc);
     float area = 256.0 * pixelSize * pixelSize / max(abs(dot(dir, n)), 0.2);
     float freeFraction = 1.0 - float(u_ActiveArgs.w) / float(CAPACITY);
-    float threshold = mix(0.1, 0.6, smoothstep(0.0, 0.18, freeFraction));
-    if (PT_Rand(rng) < 1.5 * area / (PI * radius * radius) && !AlreadyCovered(p, n, threshold, false))
+    // Already visible samples only need to bridge holes until the next
+    // screen pass. Avoid covering the same patch twice at the edge.
+    float threshold = mix(0.1, margin <= 0.0 ? 0.2 : 0.6, smoothstep(0.0, 0.18, freeFraction));
+    // Fill the leading edge first without adding more intersection queries.
+    float urgent = 1.0 - smoothstep(0.0, max(1.0, float(width) / 3.0), inset);
+    float probability = (1.0 + urgent) * 1.5 * area / (PI * radius * radius);
+    if (PT_Rand(rng) < probability && !AlreadyCovered(p, n, threshold, false))
         u_Ahead[index] = anchor;
 }
 
@@ -88,5 +96,5 @@ void SpawnAhead(uint index)
         return;
     vec4 clip = u_ViewProj * vec4(p, 1);
     vec2 ndc = clip.xy / clip.w;
-    StartDisk(anchor, p, n, lighting, ArrivalRadius(p, ndc), all(lessThanEqual(abs(ndc), vec2(1))));
+    StartDisk(anchor, p, n, lighting, ArrivalRadius(p, n, ndc), all(lessThanEqual(abs(ndc), vec2(1))));
 }

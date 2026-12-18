@@ -115,7 +115,7 @@ namespace
         const char* GetName() const override { return "Readback"; }
         void DiagnoseNextFrame(uint32_t budget = TestBudget) { m_Diagnose = budget; }
         bool checkProbes = false, checkSphere = false;
-        enum class Region : uint32_t { None, Full, RightEdge, LeftEdge };
+        enum class Region : uint32_t { None, Full, RightEdge, LeftEdge, PitchEdges };
         Region region = Region::None;
 
         void Setup(RenderGraphBuilder& builder) override
@@ -193,6 +193,29 @@ namespace
             return surface;
         }
 
+        // Birth frame and slot together identify a disk even if a freed slot was
+        // immediately reused. This scan is independent of the runtime counters.
+        SurfelGIPass::DiskStats ScanDiskChanges(std::vector<uint32_t>& births) const
+        {
+            const auto* data = static_cast<const Pixels*>(m_Values->Map());
+            Check(data && region == Region::PitchEdges, "Missing disk diagnostics");
+            const auto* records = reinterpret_cast<const Record*>(data + 1);
+            SurfelGIPass::DiskStats result;
+            for (uint32_t i = 0; i < Capacity; ++i)
+            {
+                const uint32_t now = records[i].identity.y;
+                result.kept += now && now == births[i];
+                result.created += now && now != births[i];
+                result.removed += births[i] && now != births[i];
+                births[i] = now;
+            }
+            const auto attempts = uint32_t((*data)[15].w);
+            m_Values->Unmap();
+            Check(attempts >= result.created, "Unaccounted disk creation");
+            result.rejected = attempts - result.created;
+            return result;
+        }
+
         Pixels GetPixels() const
         {
             const auto* data = static_cast<const Pixels*>(m_Values->Map());
@@ -255,7 +278,7 @@ namespace
         return entity;
     }
 
-    enum class Suite { Preview, Sphere, Close, Turn, Skin, Cutout, Energy, Guiding, Lightcuts, Probes, Main };
+    enum class Suite { Preview, Sphere, Close, Turn, Pitch, Skin, Cutout, Energy, Guiding, Lightcuts, Probes, Main };
 
     void Run(RHIContext& context, Suite suite)
     {
@@ -285,8 +308,10 @@ namespace
         auto forward = CreateRef<ForwardOpaquePass>(scene, shared);
         auto readback = CreateRef<ReadbackPass>(surfel);
         const uint32_t viewSize = (suite == Suite::Close || suite == Suite::Turn) ? 768 : Size;
+        const uint32_t width = suite == Suite::Pitch ? 1920 : viewSize;
+        const uint32_t height = suite == Suite::Pitch ? 1080 : viewSize;
         for (const auto& pass : std::array<Ref<RenderGraphPass>, 4>{gbuffer, surfel, deferred, forward})
-            pass->SetViewportSize(viewSize, viewSize);
+            pass->SetViewportSize(width, height);
 
         RenderGraph graph;
         auto setup = [&](bool enabled, bool withAO = false, bool glass = false, bool preZ = false)
@@ -298,7 +323,7 @@ namespace
             {
                 auto prepass = CreateRef<DepthPrepass>(scene, shared);
                 prepass->SetDeferredMode(true);
-                prepass->SetViewportSize(viewSize, viewSize);
+                prepass->SetViewportSize(width, height);
                 graph.AddPass(prepass);
             }
             graph.AddPass(gbuffer);
@@ -311,7 +336,7 @@ namespace
             if (glass)
             {
                 auto transparent = CreateRef<TransparentPass>(scene, shared);
-                transparent->SetViewportSize(viewSize, viewSize);
+                transparent->SetViewportSize(width, height);
                 graph.AddPass(transparent);
             }
             graph.AddPass(readback);
@@ -321,7 +346,7 @@ namespace
         {
             context.BeginFrame();
             Check(context.IsFrameActive(), "Vulkan frame unavailable");
-            shared->BeginCameraFrame(view, projection, viewSize, viewSize, &camera);
+            shared->BeginCameraFrame(view, projection, width, height, &camera);
             graph.Execute(context);
             shared->EndCameraFrame();
             context.EndFrame();
@@ -477,6 +502,233 @@ namespace
             Check(gaps == 0 && dark == 0 && total > 0.05f * frames && change < 0.01f * total,
                   "Stationary corner lost light or flickered");
             std::cout << "PASS: stable near-field GI after camera motion" << std::endl;
+            currentcamera = nullptr;
+            return;
+        }
+        if (suite == Suite::Pitch)
+        {
+            // Open-front Cornell shell. Start looking at the floor, then cross
+            // the saved camera pitch (-9.3 degrees) on both halves of the sweep.
+            scene->DestoryEntity(receiver);
+            scene->DestoryEntity(wall);
+            auto face = [&](const char* name, glm::vec3 center, glm::vec3 rotation, glm::vec4 albedo) {
+                auto e = Quad(*scene, name, 1, 0, 1, albedo);
+                auto& tr = e.GetComponent<Component::Transform>();
+                tr.Position = center;
+                tr.Rotation = glm::radians(rotation);
+                return e;
+            };
+            const glm::vec4 white(0.73f, 0.73f, 0.73f, 1);
+            auto backWall = face("Pitch back", {0,1,-1}, {0,0,0}, white);
+            face("Pitch left", {-1,1,0}, {0,90,0}, {0.65f,0.05f,0.05f,1});
+            face("Pitch right", {1,1,0}, {0,-90,0}, {0.12f,0.45f,0.15f,1});
+            face("Pitch floor", {0,0,0}, {-90,0,0}, white);
+            auto ceiling = face("Pitch ceiling", {0,2,0}, {90,0,0}, white);
+            auto& lamp = sun.GetComponent<Component::Transform>();
+            lamp.Position = {0,1.98f,0};
+            lamp.Rotation = glm::vec3(0);
+            light.type = Component::Light::LightType::Area;
+            light.ResetParams();
+            light.Params.Area = {1,1,0,0};
+            light.Color = {1,0.95f,0.85f};
+            light.Intensity = 15;
+
+            constexpr uint32_t budget = SurfelGIPass::DefaultRayBudget;
+            shared->CameraJitterEnabled = false;
+            shared->HardwareScene = CreateRef<PathTraceScene>(PathTracing::Backend::RayQuery);
+            shared->HardwareScene->Update(*scene);
+            Check(SurfelGIPass::HasScene(shared->HardwareScene) && surfel->Prepare(), "Pitch GI pipeline");
+            surfel->SetRayBudget(budget);
+            surfel->SetMultiBounce(true);
+            readback->region = ReadbackPass::Region::PitchEdges;
+            setup(true, false, false, true);
+            camera.SetPos({0.0450077541f,1.55664086f,1.87180424f});
+            camera.SetAspect(float(width), float(height));
+            camera.SetFov(45);
+            camera.SetClipPlanes(0.1f, 100);
+            projection = camera.GetProj();
+            constexpr int steps = 60;
+            auto aim = [&](int step) {
+                camera.SetOrientation(-88.7f, glm::mix(-37.3f, 23.7f, float(step) / steps));
+                view = camera.GetViewFront();
+            };
+            aim(0);
+            // The HUD reads the last completed frame. The test shader independently
+            // walks every pool slot after retirement and records its live total.
+            auto previousLive = uint32_t(measure(64, budget)[8].w);
+            Check(previousLive > 0 && previousLive <= SurfelGIPass::Capacity, "Invalid live disk reference");
+            uint32_t prelit = 0;
+            for (const auto& [id, s] : surface(ceiling))
+                if (s.usage.x == 0 && s.normalSamples.w >= 8 && s.positionRed.w > 0.01f)
+                    ++prelit;
+            std::cout << "Pitch prelit ceiling: " << prelit << std::endl;
+
+            auto measurePitch = [&](uint32_t rays = SurfelGIPass::DefaultRayBudget) {
+                const auto frame = measure(1, rays);
+                Check(surfel->LiveDiskCount() == previousLive, "Displayed disk count differs from previous pool scan");
+                previousLive = uint32_t(frame[8].w);
+                if (frame[7].w != 0 || frame[7].y != rays)
+                    std::cerr << "Pitch " << camera.getPitch() << " degrees, requested/sorted/errors: "
+                              << frame[7].x << '/' << frame[7].y << '/' << frame[7].w << std::endl;
+                Check(frame[7].w == 0 && frame[7].y == rays, "Pitch changed the ray budget or lost ray work");
+                return frame;
+            };
+
+            // Compare each strip against the identical pose on the way back.
+            // A fully covered strip can still be dark from missing higher bounces.
+            struct Edges { glm::vec2 pixels, gaps, energy; };
+            auto observe = [&](int step) {
+                aim(step);
+                const auto frame = measurePitch();
+                return Edges{glm::vec2(frame[14]), {frame[14].z, frame[14].w}, glm::vec2(frame[15])};
+            };
+            std::array<Edges, steps + 1> up;
+            for (int i = 0; i <= steps; ++i)
+                up[i] = observe(i);
+            previousLive = uint32_t(measure(16, budget)[8].w);
+            glm::vec2 count(0), gaps(0), worst(0), difference(0), energy(0);
+            for (int i = steps; i >= 0; --i)
+            {
+                const auto down = observe(i);
+                Check(up[i].pixels == down.pixels, "Pitch pair geometry changed");
+                for (int edge = 0; edge < 2; ++edge)
+                {
+                    const auto& incoming = edge == 0 ? up[i] : down;
+                    const float pixels = incoming.pixels[edge];
+                    if (pixels == 0) continue;
+                    count[edge] += pixels;
+                    gaps[edge] += incoming.gaps[edge];
+                    worst[edge] = std::max(worst[edge], incoming.gaps[edge] / pixels);
+                    difference[edge] += std::abs(up[i].energy[edge] - down.energy[edge]);
+                    energy[edge] += (edge == 0 ? down : up[i]).energy[edge];
+                }
+            }
+            for (int edge = 0; edge < 2; ++edge)
+            {
+                Check(count[edge] > 20 * 16 * width && energy[edge] > 0.01f * count[edge], "Missing pitch samples");
+                std::cout << "Pitch " << (edge ? "bottom" : "top") << " gaps/worst/paired luminance error: "
+                          << gaps[edge] / count[edge] << '/' << worst[edge] << '/' << difference[edge] / energy[edge] << std::endl;
+                Check(gaps[edge] < 0.005f * count[edge] && worst[edge] < 0.05f, "Pitch exposed a strip without GI");
+                Check(difference[edge] < 0.08f * energy[edge], "Pitch exposed an unconverged strip");
+            }
+            Check(prelit > 16, "Bounce hits did not light the unseen ceiling before the first pitch");
+
+            // Rotate in place inside the box. Both bands see the same flat wall.
+            // Check actual allocations, including zeros, before the heatmap clamps at 8.
+            camera.SetPos({0, 1.25f, 0.75f});
+            auto checkInside = [&](int sign, uint32_t rayBudget) {
+                surfel->SetRayBudget(rayBudget);
+                auto look = [&](int step) {
+                    camera.SetOrientation(-90.0f, sign * (-20.0f + 1.5f * step));
+                    view = camera.GetViewFront();
+                };
+                surfel->Reset();
+                Check(surfel->LiveDiskCount() == 0, "Reset retained a stale disk count");
+                look(0);
+                previousLive = uint32_t(measure(48, rayBudget)[8].w);
+                constexpr int turns = 10;
+                uint32_t longestWait = 0;
+                float minRatio = std::numeric_limits<float>::max(), maxRatio = 0, error = 0;
+                for (int step = 1; step <= turns; ++step)
+                {
+                    look(step);
+                    const auto frame = measurePitch(rayBudget);
+                    const int edge = sign > 0 ? 0 : 1;
+                    const float pixels = frame[14][edge];
+                    Check(pixels > 0 && frame[14][edge + 2] < 0.005f * pixels && frame[15][edge] > 0.01f * pixels,
+                          "Incoming wall lost GI inside the box");
+                    const auto disks = surface(backWall);
+                    uint32_t latest = 0;
+                    for (const auto& [id, disk] : disks)
+                        latest = std::max(latest, disk.usage.x);
+                    const glm::mat4 vp = projection * view;
+                    glm::vec2 count(0), rays(0);
+                    for (const auto& [id, disk] : disks)
+                    {
+                        const glm::vec4 clip = vp * glm::vec4(glm::vec3(disk.positionRed), 1);
+                        if (clip.w <= 0 || std::abs(clip.x) >= clip.w) continue;
+                        // First 24 pixels from the incoming edge vs. 72-144 pixels inside.
+                        const float row = 0.5f * height * (1.0f - sign * clip.y / clip.w);
+                        if (row < 0 || row >= height) continue;
+                        // A visible disk with no observations cannot refresh
+                        // its screen stamp in Gather, so check it before filtering.
+                        if (disk.normalSamples.w == 0 && disk.usage.x == disk.identity.y)
+                            longestWait = std::max(longestWait, latest - disk.identity.y);
+                        if (disk.usage.x != latest || row >= 144 || (row >= 24 && row < 72)) continue;
+                        const int band = row < 24 ? 0 : 1;
+                        ++count[band];
+                        rays[band] += float(disk.identity.z);
+                    }
+                    Check(latest != 0 && count.x >= 32 && count.y >= 64 && rays.y > 0,
+                          "Insufficient inside pitch disks");
+                    const glm::vec2 mean = rays / count;
+                    const float ratio = mean.x / mean.y;
+                    minRatio = std::min(minRatio, ratio);
+                    maxRatio = std::max(maxRatio, ratio);
+                    error += std::abs(ratio - 1.0f);
+                }
+                std::cout << "Pitch inside " << (sign > 0 ? "top" : "bottom") << " ray ratio min/max/mean abs error: "
+                          << minRatio << '/' << maxRatio << '/' << error / turns << ", budget/max wait: "
+                          << rayBudget << '/' << longestWait << std::endl;
+                Check(minRatio > 0.6f && maxRatio < 1.5f && error / turns < 0.25f,
+                      "Ray allocation formed a band during a pitch rotation");
+                Check(longestWait < 6, "An in-view disk did not receive its first sample");
+            };
+            for (int sign : {1, -1})
+            {
+                checkInside(sign, budget);
+                checkInside(sign, TestBudget);
+            }
+            std::cout << "PASS: vertical multi-bounce turn" << std::endl;
+
+            // Small footprints deliberately fill the pool. Turn in place to
+            // force replacement, then change the footprint to release pressure.
+            using Settings = SurfelGIPass::DiskSettings;
+            Check(std::abs(Settings{}.TargetRadius(width, height) - 14.4f) < 1e-4f &&
+                  Settings{}.TargetRadius(1280, 720) == 12.0f, "Default disk resolution scaling changed");
+            surfel->SetRayBudget(budget);
+            auto testFootprint = [&](Settings settings) {
+                surfel->SetDiskSettings(settings);
+                Check(!surfel->LiveDiskCount(), "Footprint change did not invalidate old statistics");
+                SurfelGIPass::DiskStats expected;
+                std::vector<uint32_t> births(Capacity);
+                uint32_t peak = 0, rejected = 0, removed = 0;
+                for (int i = 0; i < 36; ++i)
+                {
+                    surfel->SetDiskSettings(settings); // Simulate applying the panel every frame.
+                    surfel->SetVisualStride(i % 2 ? 1u : 32u);
+                    camera.SetOrientation(-90.0f, glm::clamp(float(i - 15) * 5.0f, 0.0f, 50.0f));
+                    view = camera.GetViewFront();
+                    auto frame = measure(1, budget);
+                    const auto stats = surfel->GetDiskStats();
+                    Check(stats.kept == expected.kept && stats.created == expected.created &&
+                          stats.removed == expected.removed && stats.rejected == expected.rejected,
+                          "Disk counters differ from the previous frame's full identity scan");
+                    expected = readback->ScanDiskChanges(births);
+                    Check(expected.Live() == uint32_t(frame[8].w) && expected.Live() <= SurfelGIPass::Capacity,
+                          "Invalid live population in disk stress test");
+                    peak = std::max(peak, stats.Live());
+                    rejected += stats.rejected;
+                    removed += stats.removed;
+                }
+                std::cout << "Disk radius " << settings.TargetRadius(width, height)
+                          << " px, peak/rejected/removed " << peak << '/' << rejected << '/' << removed << std::endl;
+                return glm::uvec3(peak, rejected, removed);
+            };
+            Settings fineSettings;
+            fineSettings.radiusPixels = 4.0f;
+            fineSettings.scaleWithResolution = false;
+            fineSettings.minWorldRadius = 0.001f;
+            Check(fineSettings.TargetRadius(width, height) == 4.0f, "Absolute disk radius ignored");
+            const auto fine = testFootprint(fineSettings);
+            Settings coarseSettings;
+            coarseSettings.radiusPixels = 20.0f;
+            const auto coarse = testFootprint(coarseSettings);
+            Check(fine.x > 0.95f * SurfelGIPass::Capacity && fine.y > 0 && fine.z > 0,
+                  "Disk test missed pool exhaustion or retirement");
+            Check(coarse.x > 0 && coarse.x < fine.x * 0.8f && coarse.y == 0,
+                  "Increasing radius did not relieve pool pressure");
+            std::cout << "PASS: disk footprint, turnover and exhaustion" << std::endl;
             currentcamera = nullptr;
             return;
         }
@@ -1909,14 +2161,15 @@ int main(int argc, char** argv) try
     try
     {
         Check(fallback || mode.empty() || mode == "--preview-only" || mode == "--sphere-only" ||
-              mode == "--close-only" || mode == "--turn-only" || mode == "--skin-only" || mode == "--energy-only" || mode == "--cutout-only" ||
+              mode == "--close-only" || mode == "--turn-only" || mode == "--pitch-only" || mode == "--skin-only" || mode == "--energy-only" || mode == "--cutout-only" ||
               mode == "--guiding-only" || mode == "--lightcuts-only" || mode == "--probes-only" || mode == "--main-only",
-              "Use --preview-only, --sphere-only, --close-only, --turn-only, --skin-only, --cutout-only, --energy-only, "
+              "Use --preview-only, --sphere-only, --close-only, --turn-only, --pitch-only, --skin-only, --cutout-only, --energy-only, "
               "--guiding-only, --lightcuts-only, --probes-only, --probe-fallback or --main-only");
         if (mode.empty() || mode == "--preview-only") Run(*context, Suite::Preview);
         if (mode.empty() || mode == "--sphere-only") Run(*context, Suite::Sphere);
         if (mode.empty() || mode == "--close-only") Run(*context, Suite::Close);
         if (mode.empty() || mode == "--turn-only") Run(*context, Suite::Turn);
+        if (mode.empty() || mode == "--turn-only" || mode == "--pitch-only") Run(*context, Suite::Pitch);
         if (mode.empty() || mode == "--skin-only") Run(*context, Suite::Skin);
         if (mode.empty() || mode == "--cutout-only") Run(*context, Suite::Cutout);
         if (mode.empty() || mode == "--energy-only") Run(*context, Suite::Energy);

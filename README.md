@@ -24,7 +24,10 @@
 
 - 导入模型的默认材质 `ModelPreview` 在延迟视图自动写入 G-buffer。显式指定 `#render_pass forward` 的自定义不透明材质仍走前向绘制，详见[材质与 GI](doc/SurfelGI-Implementation.md#64-导入模型没有间接光)。
 - **Multi-bounce diffuse** 与 **Surfel ray guiding** 默认开启，分别可切换为单次反射和纯余弦采样。**Surfel rays per frame** 默认 32,768。
+- 打开 **Window → Surfel GI** 或点击视口里的 **Disks** 数字，可调整目标像素半径，查看最近 120 帧的分配失败记录。保留、新建、删除和空槽的百分比均按全池 32,768 个槽位计算。详见[圆盘统计与满池排查](doc/SurfelGI-Implementation.md#圆盘统计与满池排查)。
 - 透视相机连续转动时，引擎会在即将入镜的一侧提前放置圆盘，优先刷新已有圆盘。每帧最多额外发射 2,048 条几何定位射线，间接光仍共用上面的预算。
+- 抬头或低头时，地面和天花板上的圆盘按投影面积调整半径。开启多跳后，每帧还可从已有反弹射线中选取最多 256 个命中点，为尚未入镜的表面采光。见[俯仰对照与复测](doc/SurfelGI-Implementation.md#cornell-盒子俯仰对照)。
+- 盒内原地抬头或低头时，按圆盘与视锥边缘的距离逐渐撤去离屏预热加权，避免新入镜的一排圆盘集中占用射线预算。见[盒内 RayCount 对照和逐帧数据](doc/SurfelGI-Implementation.md#盒内原地俯仰与-raycount)。
 - 多灯场景默认在最多八个候选中选一盏测试可见性。启用 **Stochastic Lightcuts** 后可调 **Lights per hit**，每次命中最多采样 2–8 盏灯，初始为 4。
 - 漫反射在有覆盖的表面之间逐帧传播。离屏表面有贡献时可以保留历史。刚体和蒙皮三角形支持锚点跟随，运行时用 `MeshRender::SetSkinningPalette` 提供姿态。
 - 内置透明材质使用四级球谐探针接收光照。内置 GBuffer 材质通过 `u_AlphaCutoff` 控制镂空。

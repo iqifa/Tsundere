@@ -1,6 +1,8 @@
 #pragma once
 
 #include <array>
+#include <cmath>
+#include <cstring>
 #include <map>
 #include <vector>
 
@@ -15,7 +17,46 @@
 class SurfelGIPass final : public RenderGraphPass
 {
 public:
+	static constexpr uint32_t Capacity = 32768;
 	static constexpr uint32_t DefaultRayBudget = 32768;
+
+	struct DiskSettings
+	{
+		float radiusPixels = 12.0f;
+		float minWorldRadius = 0.0125f;
+		int unusedFrames = 180;
+		bool scaleWithResolution = true;
+
+		float TargetRadius(uint32_t width, uint32_t height) const
+		{
+			const float area = float(width) * float(height);
+			return scaleWithResolution ? radiusPixels * std::sqrt(glm::max(1.0f, area / (1600.0f * 900.0f))) : radiusPixels;
+		}
+	};
+
+	// Matches the single uvec4 written by PrepareRays. Counts refer to disk identities,
+	// so reusing a slot in one frame is both a removal and a creation.
+	struct DiskStats
+	{
+		uint32_t created = 0, removed = 0, kept = 0, rejected = 0;
+		uint32_t Live() const { return kept + created; }
+	};
+	static_assert(sizeof(DiskStats) == 16, "Must match SurfelGI disk statistics");
+
+	void SetDiskSettings(DiskSettings settings)
+	{
+		settings.radiusPixels = glm::clamp(settings.radiusPixels, 4.0f, 48.0f);
+		settings.minWorldRadius = glm::clamp(settings.minWorldRadius, 0.001f, 0.05f);
+		settings.unusedFrames = glm::clamp(settings.unusedFrames, 30, 600);
+		// Changing the footprint needs a fresh distribution, including off-screen disks.
+		m_Reset |= settings.TargetRadius(m_Width, m_Height) != m_DiskSettings.TargetRadius(m_Width, m_Height)
+			|| settings.minWorldRadius != m_DiskSettings.minWorldRadius;
+		m_DiskSettings = settings;
+	}
+
+	DiskStats GetDiskStats() const { return m_Reset ? DiskStats{} : m_DiskStats; }
+	uint32_t LiveDiskCount() const { return GetDiskStats().Live(); }
+
 	explicit SurfelGIPass(Ref<RGFrameData> frameData) : m_FrameData(std::move(frameData)) {}
 
 	const char* GetName() const override { return "SurfelGI"; }
@@ -98,6 +139,7 @@ public:
 		m_Grid = AllocateStorage(GridBytes);
 		m_GridBuild = AllocateStorage(GridBuildBytes);
 		m_Indirect = AllocateStorage(IndirectBytes);
+		m_DiskStatsReadback = RHIBuffer::Create({ sizeof(DiskStats), BufferUsage::Storage, true });
 		m_CellMeans = AllocateStorage(GridCells * sizeof(glm::uvec2));
 		m_Work = AllocateStorage(WorkBytes);
 		m_DepthScale = AllocateStorage(Capacity * sizeof(float));
@@ -130,7 +172,7 @@ public:
 		skyDesc.usage = TextureUsage::Sampled;
 		m_EmptySky = RHITextureCube::Create(skyDesc);
 		m_Set = RHIDescriptorSet::Create();
-		if (!m_FrameUBO || !m_Pool || !m_Grid || !m_GridBuild || !m_Indirect || !m_CellMeans || !m_Work || !m_DepthAtlas || !m_DepthScale || !m_Rays || !m_Guide || !m_Anchors || !m_InstanceRemap || !m_Bins || !m_RayBatches || !m_EmptySky || !m_Set)
+		if (!m_FrameUBO || !m_Pool || !m_Grid || !m_GridBuild || !m_Indirect || !m_DiskStatsReadback || !m_CellMeans || !m_Work || !m_DepthAtlas || !m_DepthScale || !m_Rays || !m_Guide || !m_Anchors || !m_InstanceRemap || !m_Bins || !m_RayBatches || !m_EmptySky || !m_Set)
 			return false;
 		m_Set->BindUniformBuffer(0, m_FrameUBO);
 		m_Set->BindStorageTexture(1, nullptr, ImageAccess::WriteOnly, 1);
@@ -166,6 +208,7 @@ public:
 		m_Set->BindStorageTexture(27, m_Probes.get(), ImageAccess::ReadWrite, 27);
 		m_Set->BindStorageBuffer(32, m_ProbeUsage);
 		m_Set->BindStorageBuffer(33, nullptr);
+		m_Set->BindStorageBuffer(34, m_DiskStatsReadback);
 
 		m_Pipeline = CreatePipeline(m_CompactDepthAtlas ? "res/shaders/SurfelGI.shader" : "res/shaders/SurfelGICompat.shader");
 		m_TracePipeline = CreatePipeline(m_CompactDepthAtlas ? "res/shaders/SurfelGITrace.shader" : "res/shaders/SurfelGITraceCompat.shader");
@@ -198,6 +241,7 @@ public:
 		ImportStorage(builder, m_Grid, GridBytes, "Grid");
 		ImportStorage(builder, m_GridBuild, GridBuildBytes, "GridBuild");
 		ImportStorage(builder, m_Indirect, IndirectBytes, "Indirect");
+		ImportStorage(builder, m_DiskStatsReadback, sizeof(DiskStats), "DiskStats");
 		ImportStorage(builder, m_CellMeans, GridCells * sizeof(glm::uvec2), "CellMeans");
 		ImportStorage(builder, m_Work, WorkBytes, "Work");
 		ImportStorage(builder, m_DepthScale, Capacity * sizeof(float), "DepthScale");
@@ -248,6 +292,9 @@ public:
 
 	void Execute(RenderGraphContext& context) override
 	{
+		const bool statsReady = m_DiskStatsPending;
+		m_DiskStatsPending = false;
+		m_DiskStats = {};
 		m_FrameData->SurfelProbeFeedback.reset();
 		m_ActiveLightcutSize = 0;
 		const auto& scene = m_FrameData->HardwareScene;
@@ -272,6 +319,15 @@ public:
 		}
 		if (geometryChanged && !UpdateInstanceRemap(*scene, geometryFrame))
 			return;
+		// BeginFrame has already waited for the previous frame's fence.
+		if (statsReady && hasMaterials && !m_Reset)
+		{
+			if (const auto* stats = m_DiskStatsReadback->Map())
+			{
+				std::memcpy(&m_DiskStats, stats, sizeof(m_DiskStats));
+				m_DiskStatsReadback->Unmap();
+			}
+		}
 		if (m_Reset)
 			m_LastLightingEdit = 0u;
 		else if (m_SkyChanged || m_LastShadingRevision != scene->GetShadingRevision())
@@ -300,6 +356,8 @@ public:
 			projection[3][3] == 0.0f ? 1.0f : 0.0f, relighting ? 0.45f : settle,
 			m_Sky ? m_SkyIntensity : 0.0f};
 		ubo.config = {scene->GetLightCount(), m_Width, m_Height, m_RayBudget};
+		ubo.disk = {m_DiskSettings.TargetRadius(m_Width, m_Height), m_DiskSettings.minWorldRadius,
+			float(m_DiskSettings.unusedFrames), 0.0f};
 		if (m_LightcutSize && hasMaterials && scene->GetLightCount() && PrepareLightTree(scene, ubo.view, ubo.camera))
 			m_ActiveLightcutSize = m_LightcutSize;
 		const bool traceProbes = hasMaterials && scene->HasTransparentMaterials();
@@ -347,6 +405,7 @@ public:
 		m_Set->BindStorageTexture(27, m_Probes.get(), ImageAccess::ReadWrite, 27);
 		m_Set->BindStorageBuffer(32, m_ProbeUsage);
 		m_Set->BindStorageBuffer(33, m_ActiveLightcutSize ? m_LightTree : scene->GetLightBuffer());
+		m_Set->BindStorageBuffer(34, m_DiskStatsReadback);
 		m_Set->Apply(0);
 
 
@@ -378,6 +437,9 @@ public:
 			// Always give ordinary G-buffer gaps first choice of the free slots.
 			if (ahead)
 				Dispatch(cmd, SpawnAhead, (ahead + 63) / 64, 1, true, ahead);
+			// Only spend spare slots on uncovered hits from last frame's diffuse rays.
+			if (m_MultiBounce)
+				Dispatch(cmd, SpawnBounceSeeds, BounceSeedLimit / 64);
 			Bind(cmd, m_Pipeline);
 			Dispatch(cmd, PrepareGrid, 1);
 			cmd.ResourceBarrier(BarrierFlags::IndirectCommand);
@@ -394,7 +456,8 @@ public:
 			DispatchIndirect(cmd, RequestRays, ActiveOffset);
 			DispatchIndirect(cmd, AllocateRays, ActiveOffset);
 			Dispatch(cmd, PrepareRays, 1);
-			cmd.ResourceBarrier(BarrierFlags::IndirectCommand);
+			cmd.ResourceBarrier(BarrierFlags::IndirectCommand | BarrierFlags::HostRead);
+			m_DiskStatsPending = true;
 			DispatchIndirect(cmd, CountBins, 2 * sizeof(glm::uvec4));
 			Dispatch(cmd, ScanBins, BinCount / 64);
 			Dispatch(cmd, ScanBinBlocks, 1);
@@ -558,7 +621,7 @@ private:
 		FilterAndAccumulate = 17, Reconstruct = 18, Visualize = 19, ClearVisualization = 20,
 		PrepareGrid = 21, ScanGridCells = 22, ScanGridBlocks = 23, ScanGridSuperblocks = 24,
 		FinalizeGrid = 25, ScatterGrid = 26, CellMeans = 27, TrainGuide = 28, PrepareRays = 29,
-		TraceProbes = 30, BuildDenseGrid = 31, FindAhead = 32, SpawnAhead = 33
+		TraceProbes = 30, BuildDenseGrid = 31, FindAhead = 32, SpawnAhead = 33, SpawnBounceSeeds = 34
 	};
 
 	glm::ivec2 LookaheadTiles(const RGFrameData::CameraFrame& camera, glm::vec4 forward) const
@@ -614,11 +677,12 @@ private:
 		glm::mat4 invViewProj, viewProj, view;
 		glm::vec4 camera, gridOrigin, projection;
 		glm::uvec4 config, geometry, frame;
+		glm::vec4 disk;
 	};
-	static_assert(sizeof(FrameData) == 288, "Must match SurfelGI.shader");
+	static_assert(sizeof(FrameData) == 304, "Must match SurfelGI.shader");
 	// The storage layouts match the shader's std430 declarations.
-	static constexpr uint32_t Capacity = 32768;
 	static constexpr uint32_t LookaheadLimit = 2048;
+	static constexpr uint32_t BounceSeedLimit = 256;
 	static constexpr uint32_t ActiveOffset = 4 * sizeof(glm::uvec4);
 	static constexpr uint32_t IndirectBytes = ActiveOffset + sizeof(glm::uvec4);
 	static constexpr uint32_t ProbeLevels = 4, ProbesPerLevel = 512;
@@ -642,8 +706,8 @@ private:
 	static constexpr uint32_t AtlasWidth = 256 * 4, AtlasHeight = (Capacity / 256) * 4;
 	static constexpr uint32_t BatchBytes = Capacity * sizeof(glm::vec4) * 2;
 	static constexpr uint32_t RayBytes = MaxRayBudget * 64;
-	// Binding 30 holds the anchors and lighting normals, then the lookahead scratch.
-	static constexpr uint32_t AnchorBytes = Capacity * (16 + sizeof(glm::vec4)) + LookaheadLimit * 16;
+	// Binding 30 holds anchors, lighting normals, next-frame bounce seeds and same-frame lookahead.
+	static constexpr uint32_t AnchorBytes = Capacity * (16 + sizeof(glm::vec4)) + (LookaheadLimit + BounceSeedLimit) * 16;
 	static constexpr uint32_t GuideBytes = Capacity * (2 * 36 + 1) * sizeof(uint32_t);
 	static constexpr uint32_t BinBytes = (2 * BinCount + BinCount / 64) * sizeof(uint32_t);
 
@@ -660,6 +724,10 @@ private:
 	Ref<RHIBuffer> m_FrameUBO, m_Pool, m_Grid, m_GridBuild, m_Indirect, m_CellMeans, m_Work, m_DepthScale, m_Candidates, m_Rays, m_Bins, m_RayBatches, m_Guide, m_Anchors, m_InstanceRemap;
 	Ref<RHITexture2D> m_DepthAtlas, m_Probes;
 	Ref<RHIBuffer> m_ProbeUsage;
+	Ref<RHIBuffer> m_DiskStatsReadback;
+	DiskSettings m_DiskSettings;
+	DiskStats m_DiskStats;
+	bool m_DiskStatsPending = false;
 	Ref<RHITextureCube> m_EmptySky, m_Sky;
 	PathTraceBaseColorCache m_BaseColors;
 	RGTextureHandle m_Normal, m_Depth, m_Output, m_LowOutput, m_SurfaceData, m_SurfelView;

@@ -4,7 +4,7 @@
 #include "../../res/shaders/include/SurfelGrid.glsl"
 
 layout(local_size_x = 64) in;
-layout(push_constant) uniform Diagnostic { uvec4 u_Check; }; // budget (0 disables), probes, sphere, region (full/right/left)
+layout(push_constant) uniform Diagnostic { uvec4 u_Check; }; // budget (0 disables), probes, sphere, region (full/right/left/pitch)
 layout(binding = 0) uniform sampler2D u_Deferred;
 layout(binding = 1) uniform sampler2D u_Surfel;
 layout(binding = 2) uniform sampler2D u_Normal;
@@ -63,6 +63,7 @@ layout(std430, binding = 9) readonly buffer Grid
     uint cellStarts[SURFEL_GRID_CELLS];
     uint members[];
 };
+shared vec2 edgeEnergy[64];
 shared uvec4 checks[64], surfaceChecks[64];
 shared uvec4 transport[64];
 shared uvec4 occupancy[64];
@@ -195,7 +196,26 @@ void CheckLiveDispatch(uint lane)
             }
         }
     }
-    if (u_Check.z != 0u || u_Check.w != 0u)
+    edgeEnergy[lane] = vec2(0);
+    if (u_Check.w == 4u)
+    {
+        // Top and bottom 16 rows, ignoring the background outside the box.
+        // Match the deferred pass by applying the GI coverage exactly once.
+        ivec2 size = textureSize(u_Surfel, 0);
+        surface = uvec4(0);
+        for (int i = int(lane); i < 16 * size.x; i += 64)
+        for (int edge = 0; edge < 2; ++edge)
+        {
+            int y = i / size.x;
+            ivec2 pixel = ivec2(i % size.x, edge == 0 ? size.y - 1 - y : y);
+            if (all(equal(texelFetch(u_Normal, pixel, 0).xyz, vec3(0)))) continue;
+            vec4 gi = texelFetch(u_Surfel, pixel, 0);
+            ++surface[edge];
+            if (!(gi.a >= 0.99)) ++surface[edge + 2];
+            edgeEnergy[lane][edge] += gi.a * dot(gi.rgb, vec3(0.2126, 0.7152, 0.0722));
+        }
+    }
+    else if (u_Check.z != 0u || u_Check.w != 0u)
     {
         ivec2 size = textureSize(u_Surfel, 0);
         int width = u_Check.w >= 2u ? 16 : size.x;
@@ -227,6 +247,7 @@ void CheckLiveDispatch(uint lane)
         {
             checks[lane] += checks[lane + step];
             surfaceChecks[lane] += surfaceChecks[lane + step];
+            edgeEnergy[lane] += edgeEnergy[lane + step];
             occupancy[lane] += occupancy[lane + step];
             validKeys[lane] += validKeys[lane + step];
             primed[lane] += primed[lane + step];
@@ -326,7 +347,8 @@ void main()
     values[12] = rawObservations[0];
     values[13] = vec4(rawObservations[0].x, greenBlue[0], rawObservations[0].w);
     values[14] = vec4(surfaceChecks[0]);
-    values[15] = u_Check.w != 0u ? vec4(min(spawned, freeCount), denseArgs.x, denseArgs.w, activeArgs.w) : vec4(0);
+    values[15] = u_Check.w == 4u ? vec4(edgeEnergy[0], freeCount, spawned) :
+                 u_Check.w != 0u ? vec4(min(spawned, freeCount), denseArgs.x, denseArgs.w, activeArgs.w) : vec4(0);
     uint errors = checks[0].z + checks[0].w;
     if (u_Check.z != 0u && !CheckSmoothEdge()) ++errors;
     if (u_Check.x != 0u && transport[0].w > activeArgs.w) ++errors;
