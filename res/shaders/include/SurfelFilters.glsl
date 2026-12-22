@@ -12,6 +12,19 @@ float SurfelVisibility(vec2 moments, float distance)
     return variance / (variance + beyond * beyond);
 }
 
+// On a continuous curved patch the chord falls between the two face
+// planes. Parallel layers fail that test. A flat-shaded donor cannot
+// cross a crease just because the angle happens to be small.
+bool SurfelSmoothNeighbor(vec4 lighting, vec3 delta, float radius, float plane, vec3 n, float cosine)
+{
+    if (cosine < 0.97 || abs(plane) > 0.15 * radius || dot(delta, delta) > radius * radius)
+        return false;
+    float other = dot(delta, n);
+    if (plane * other > 0.0 && abs(other) > 0.025 * radius)
+        return false;
+    return lighting.w < 0.99999 && dot(lighting.xyz, n) > cosine;
+}
+
 bool SurfelProductGreater(uint a, uint b, uint c, uint d)
 {
     uint abHigh, abLow, cdHigh, cdLow;

@@ -17,6 +17,7 @@ layout(std140, binding = 0) uniform SurfelFrame
     uvec4 u_Config;      // light count, viewport width, height, ray budget
     uvec4 u_Geometry;    // remap, previous/current counts, flags: bounce/cutout/probe reset/relight/edit/cosine-only, lightcut size << 6
     uvec4 u_Frame;       // frame, reset, tile columns, tile rows
+    vec4 u_Disk;         // target pixel radius, minimum world radius, max unused frames, reserved
 };
 
 #define PT_CUSTOM_FRAME
@@ -40,19 +41,19 @@ layout(local_size_x = 8, local_size_y = 8) in;
 layout(push_constant) uniform SurfelStage { uvec4 stage; } pc;
 
 const uint CAPACITY = 32768u;
+const uint BOUNCE_SEEDS = 256u;
+const uint SCREEN_RESERVE = CAPACITY / 5u;
 const uint EMPTY = 0xffffffffu;
 const uint GRID_LINKS = 64u;
 const uint QUERY_SURFELS = 48u;
 const uint DENSE_CELLS = 1024u;
 const uint DEPTH_TEXELS = 16u;
 const uint MAX_RAYS = 131072u;
-const uint RECYCLE_AGE = 180u;
-const float REFERENCE_RADIUS_PIXELS = 12.0;
 
 struct Surfel
 {
     vec4 positionRadius;
-    vec4 normal;       // xyz: surface normal, w: smallest radius since spawn
+    vec4 normal;       // xyz: geometric disk normal, w: smallest radius since spawn
     vec4 mean;         // irradiance / pi, variance-based blend reduction
     vec4 shortMean;    // short-term estimate, inconsistency
     vec4 variance;
@@ -66,6 +67,7 @@ layout(std430, binding = 7) buffer Grid
     uint u_CellCounts[SURFEL_GRID_CELLS]; // counts during build, absolute ends after scatter
     uint u_CellStarts[SURFEL_GRID_CELLS];
     uint u_CellIds[CAPACITY * GRID_LINKS];
+    vec4 u_BuiltGridOrigin; // remains valid until the next grid build, even when the camera crosses a cell
 };
 layout(std430, binding = 23) buffer GridBuild
 {
@@ -82,6 +84,12 @@ layout(std430, binding = 24) buffer Indirect
 {
     uvec4 u_GridArgs, u_GridBlockArgs, u_RayArgs, u_DenseArgs, u_ActiveArgs;
 };
+layout(std430, binding = 34) writeonly buffer DiskStats { uvec4 u_DiskStats; };
+
+uint SurfelThreadIndex()
+{
+    return gl_WorkGroupID.x * 64u + gl_LocalInvocationIndex;
+}
 
 uvec2 CellSpan(uint cell)
 {
@@ -116,7 +124,7 @@ layout(std430, binding = 17) buffer Rays
     uint u_SortedRays[MAX_RAYS]; // source ray indices in bin order
     vec4 u_RayDirection[MAX_RAYS]; // world direction and mixture PDF
     vec4 u_RayOffset[MAX_RAYS];    // disk sample offset including origin bias
-    vec4 u_RayResults[MAX_RAYS]; // rgb radiance and closest hit distance, in source order
+    vec4 u_RayResults[MAX_RAYS]; // RGB radiance, hit distance (-1 for directions clipped by the face)
 };
 layout(std430, binding = 18) buffer Bins
 {
@@ -147,13 +155,20 @@ struct Anchor
     uint triangleAndSide;
     vec2 bary;
 };
-layout(std430, binding = 30) buffer Anchors { Anchor u_Anchors[CAPACITY]; };
+layout(std430, binding = 30) buffer Anchors
+{
+    Anchor u_Anchors[CAPACITY];
+    vec4 u_LightingNormal[CAPACITY]; // interpolated vertex normal and its cosine with the face
+    Anchor u_BounceSeeds[BOUNCE_SEEDS]; // sparse uncovered diffuse hits, consumed next frame
+    Anchor u_Ahead[]; // bounded same-frame scratch for the leading edge
+};
 layout(std430, binding = 31) readonly buffer InstanceRemap { uint u_InstanceRemap[]; };
 
-bool AnchorSurface(Anchor anchor, out vec3 p, out vec3 n)
+bool AnchorSurface(Anchor anchor, out vec3 p, out vec3 n, out vec4 lighting)
 {
     BVHInstance instance = u_BVHInstances[anchor.instance];
-    BVHTriangle triangle = u_BVHTriangles[instance.triangleOffset + (anchor.triangleAndSide & 0x7fffffffu)];
+    uint tri = instance.triangleOffset + (anchor.triangleAndSide & 0x7fffffffu);
+    BVHTriangle triangle = u_BVHTriangles[tri];
     vec3 a = (instance.objectToWorld * vec4(triangle.v0, 1)).xyz;
     mat3 linearTransform = mat3(instance.objectToWorld);
     vec3 ab = linearTransform * (triangle.v1 - triangle.v0);
@@ -166,43 +181,67 @@ bool AnchorSurface(Anchor anchor, out vec3 p, out vec3 n)
     n = area * inversesqrt(areaSquared);
     if ((anchor.triangleAndSide & 0x80000000u) != 0u)
         n = -n;
+
+    // Follow the deformed mesh at this exact anchor, including off-screen.
+    // Normal maps belong to the material, never to the geometric disk.
+    BVHTriangleAttrib v = u_BVHTriangleAttribs[tri];
+    vec3 ns = transpose(mat3(instance.worldToObject)) *
+        (v.n0.xyz * (1.0 - anchor.bary.x - anchor.bary.y) + v.n1.xyz * anchor.bary.x + v.n2.xyz * anchor.bary.y);
+    float len2 = dot(ns, ns);
+    ns = len2 > 1e-16 ? ns * inversesqrt(len2) : n;
+    if (dot(ns, n) < 0.0)
+        ns = -ns;
+    float cosine = dot(ns, n);
+    // Fade grazing or inconsistent vertex normals back to the face. Keep
+    // exactly flat faces in their original tangent frame.
+    if (cosine < 0.9)
+        ns = normalize(mix(n, ns, smoothstep(0.5, 0.9, cosine)));
+    lighting = cosine < 0.9999999 ? vec4(ns, dot(ns, n)) : vec4(n, 1);
     return true;
 }
 
 #ifndef TS_SURFEL_SCREEN
-float SurfelRadius(vec3 p);
 void ResetDepth(uint id, float radius);
 
-bool RemapSurfel(uint id, inout Surfel s)
+// Both live disks and pending bounce hits refer to the previous instance table.
+bool RefreshAnchor(inout Anchor anchor)
 {
-    bool remap = u_Geometry.x != 0u;
-    bool retest = (u_Geometry.w & 2u) != 0u && (remap || (u_Geometry.w & 16u) != 0u);
-    if (!remap && !retest)
-        return true;
-    Anchor anchor = u_Anchors[id];
-    if (remap)
+    if (u_Geometry.x != 0u)
     {
         if (anchor.instance >= u_Geometry.y)
             return false;
         anchor.instance = u_InstanceRemap[anchor.instance];
     }
-    if (anchor.instance >= u_Geometry.z ||
-        (retest && !PT_Covered(anchor.instance, anchor.triangleAndSide & 0x7fffffffu, anchor.bary)))
+    return anchor.instance < u_Geometry.z && ((u_Geometry.w & 2u) == 0u ||
+        PT_Covered(anchor.instance, anchor.triangleAndSide & 0x7fffffffu, anchor.bary));
+}
+
+bool RemapSurfel(uint id, inout Surfel s)
+{
+    bool remap = u_Geometry.x != 0u;
+    bool retest = (u_Geometry.w & 2u) != 0u && (u_Geometry.w & 16u) != 0u;
+    if (!remap && !retest)
+        return true;
+    Anchor anchor = u_Anchors[id];
+    if (!RefreshAnchor(anchor))
         return false;
     if (!remap)
         return true;
     vec3 p, n;
-    if (!AnchorSurface(anchor, p, n))
+    vec4 lighting;
+    if (!AnchorSurface(anchor, p, n, lighting))
         return false;
     u_Anchors[id] = anchor;
-    if (distance(p, s.positionRadius.xyz) > 1e-4 || dot(n, s.normal.xyz) < 0.99999)
+    vec3 previous = u_LightingNormal[id].xyz;
+    float alignment = min(dot(n, s.normal.xyz), dot(lighting.xyz, previous));
+    if (distance(p, s.positionRadius.xyz) > 1e-4 || alignment < 0.99999)
     {
-        bool discontinuity = distance(p, s.positionRadius.xyz) > 4.0 * s.positionRadius.w ||
-                             dot(n, s.normal.xyz) < 0.9;
+        bool discontinuity = distance(p, s.positionRadius.xyz) > 4.0 * s.positionRadius.w || alignment < 0.9;
         // Duff's tangent frame changes hemisphere at z=0. Do not reuse
         // its azimuth bins in the new basis, even for a small rotation.
-        if (discontinuity || (n.z < 0.0) != (s.normal.z < 0.0))
+        if (discontinuity || (lighting.z < 0.0) != (previous.z < 0.0))
             u_GuideState[id] = 0u;
+        u_LightingNormal[id] = lighting;
         s.positionRadius.xyz = p;
         s.normal.xyz = n;
         if (discontinuity)
@@ -269,7 +308,19 @@ vec3 SurfaceDerivative(ivec2 pixel, ivec2 axis, float depth, vec3 position)
     ivec2 hi = min(ivec2(u_Config.yz) - 1, pixel + axis);
     float nearDepth = texelFetch(u_Depth, lo, 0).r;
     float farDepth = texelFetch(u_Depth, hi, 0).r;
-    bool backward = hi == pixel || (lo != pixel && abs(nearDepth - depth) < abs(farDepth - depth));
+    float left = depth - nearDepth;
+    float right = farDepth - depth;
+    bool backward = hi == pixel || (lo != pixel && abs(left) < abs(right));
+    // At an inside corner the closer sample in depth can be on the
+    // other face. Projected depth is affine on each planar triangle.
+    if (abs(left - right) > 1e-6 && max(nearDepth, farDepth) < 1.0 &&
+        all(greaterThanEqual(lo - axis, ivec2(0))) && all(lessThan(hi + axis, ivec2(u_Config.yz))))
+    {
+        float leftError = abs(left - (nearDepth - texelFetch(u_Depth, lo - axis, 0).r));
+        float rightError = abs(right - (texelFetch(u_Depth, hi + axis, 0).r - farDepth));
+        if (min(leftError, rightError) < 1e-6)
+            backward = leftError < rightError;
+    }
     return backward ? position - ReconstructPosition(lo, nearDepth) : ReconstructPosition(hi, farDepth) - position;
 }
 
@@ -303,15 +354,26 @@ bool ReadSurface(uvec2 pixel, out vec3 position, out vec3 normal)
     return true;
 }
 
-float SurfelRadius(vec3 p)
+float SurfelRadius(vec3 p, vec3 n, float pixelSize)
 {
-    // GIBS pp. 23-25. With a fixed pool, increasing the output pixel
-    // count must not request proportionally more disks for the same view.
-    // Keep at least the original 12-pixel radius on small render targets.
-    float area = float(u_Config.y) * float(u_Config.z);
-    float pixels = REFERENCE_RADIUS_PIXELS * sqrt(max(1.0, area / (1600.0 * 900.0)));
-    return min(max(WorldPixelSize(p) * pixels, 0.0125),
+    // All spawn paths and existing disks share the same resolution-adjusted target.
+    float pixels = u_Disk.x;
+    // Perspective projects a surface patch by |N.(P-eye)| / viewDepth.
+    // Budget equal projected areas on sloped walls, floors and ceilings.
+    // Limit the area increase to 2x to keep grazing silhouettes local.
+    if (u_Environment.y > 0.5)
+    {
+        float depth = pixelSize / u_Environment.x;
+        float projected = abs(dot(p - u_Camera.xyz, n)) / depth;
+        pixels *= inversesqrt(clamp(projected, 0.5, 1.0));
+    }
+    return min(max(pixelSize * pixels, u_Disk.y),
                SurfelGridRadiusLimit(p - u_GridOrigin.xyz));
+}
+
+float SurfelRadius(vec3 p, vec3 n)
+{
+    return SurfelRadius(p, n, WorldPixelSize(p));
 }
 
 // The .45-cell radius bound limits a disk to 8 center cells and, on each
@@ -421,13 +483,11 @@ bool RecordDepth(uint id, Surfel s, vec3 direction, float hitDistance)
 
 #endif
 
-float Visibility(uint id, Surfel s, vec3 delta, float len)
+float RadialVisibility(uint id, Surfel s, vec3 delta, float len)
 {
     if (len <= 1e-5)
         return 1.0;
     float radius = s.positionRadius.w;
-    if (dot(delta, s.normal.xyz) < -0.025 * radius)
-        return 0.0;
     if (s.variance.w == 0.0)
         return 1.0;
 
@@ -465,15 +525,22 @@ void RecycleSurfel(uint id)
         probability = max(probability, min(0.15, 2.0 * unmet) * cold * offscreen);
     }
     uint rng = PT_InitRng(id, unused, u_Frame.x);
-    // Occupancy alone is not a reliable proxy for redundancy. Sample a
-    // bounded number of neighboring disks and only retire a duplicate if
-    // two similarly sized, coplanar disks still cover its center.
-    if (density > float(QUERY_SURFELS) || (growth > 1.5 && density > 12.0))
+    // Bounces can keep almost every disk in an enclosed room active.
+    // When slots are scarce, also thin off-screen patches with at least
+    // two close, coplanar peers. A stable priority protects local minima
+    // from this extra retirement path. The tighter duplicate test still
+    // applies to visible surfaces.
+    float shortage = 1.0 - min(1.0, float(u_FreeCount) / float(CAPACITY / 4u));
+    float thin = shortage * smoothstep(0.0, 128.0, float(u_SpawnCount)) *
+        smoothstep(4.0, 16.0, float(u_Frame.x - max(u_LastScreen[id], s.state.x)));
+    if (density > float(QUERY_SURFELS) || (growth > 1.5 && density > 12.0) || (thin > 0.0 && density >= 3.0))
     {
         uvec2 query = SurfelQuery(s.state.y, s.positionRadius.xyz);
         uint start = uint(PT_Rand(rng) * float(query.y));
-        uint neighbors = 0u;
-        for (uint i = 0u; i < min(12u, query.y); ++i)
+        uint neighbors = 0u, support = 0u;
+        bool hasHigherPriorityPeer = false;
+        uint taps = min(thin > 0.0 ? 32u : 12u, query.y);
+        for (uint i = 0u; i < taps; ++i)
         {
             uint other = QueryMember(query, (start + i) % query.y);
             if (other == id)
@@ -482,8 +549,17 @@ void RecycleSurfel(uint id)
             vec4 disk = u_Surfels[other].positionRadius;
             vec3 delta = disk.xyz - s.positionRadius.xyz;
             float r = min(disk.w, s.positionRadius.w);
-            if (disk.w < 0.9 * s.positionRadius.w || dot(delta, delta) > 0.36 * r * r ||
+            float dist2 = dot(delta, delta);
+            if (disk.w < 0.9 * s.positionRadius.w || dist2 > 1.44 * r * r ||
                 abs(dot(s.normal.xyz, delta)) > 0.025 * r || dot(s.normal.xyz, u_Surfels[other].normal.xyz) < 0.99)
+                continue;
+            if (thin > 0.0)
+            {
+                hasHigherPriorityPeer = hasHigherPriorityPeer || PT_Pcg(other) < PT_Pcg(id);
+                if (++support >= 2u && hasHigherPriorityPeer)
+                    probability = max(probability, 0.30 * thin);
+            }
+            if (dist2 > 0.36 * r * r)
                 continue;
             if (++neighbors >= 2u)
             {
@@ -494,10 +570,36 @@ void RecycleSurfel(uint id)
         }
     }
     if (PT_Rand(rng) < probability)
+    {
         u_Surfels[id].state.x = 0u;
+        // PrepareGridDispatch clears this spare word before retirement each frame.
+        atomicAdd(u_GridBlockArgs.w, 1u);
+    }
 }
 
 #include "SurfelCellMeans.glsl"
+
+// x is local coverage. y is the weight for the optional cell fallback.
+// Spawn validation must use the same plane, normal and visibility tests.
+vec2 GatherWeights(uint id, Surfel s, vec3 p, vec3 n, bool fallback)
+{
+    vec3 delta = p - s.positionRadius.xyz;
+    float distanceSquared = dot(delta, delta);
+    float radius = s.positionRadius.w;
+    bool local = distanceSquared < radius * radius;
+    float cosine = dot(n, s.normal.xyz);
+    float alignment = smoothstep(0.75, 0.99, cosine);
+    if (s.state.x == 0u || (!local && !fallback) || alignment <= 0.0)
+        return vec2(0);
+    float plane = dot(delta, s.normal.xyz);
+    if ((plane < -0.025 * radius || (cosine >= 0.995 && plane > 0.025 * radius)) &&
+        !SurfelSmoothNeighbor(u_LightingNormal[id], delta, radius, plane, n, cosine))
+        return vec2(0);
+    float len = sqrt(distanceSquared);
+    float support = alignment * RadialVisibility(id, s, delta, len);
+    float weight = local ? support * (1.0 - smoothstep(0.35 * radius, radius, len)) : 0.0;
+    return vec2(weight, fallback ? support / (1.0 + distanceSquared / (radius * radius)) : 0.0);
+}
 
 // GIBS p. 40. Resolve the containing cell, blend its first N surfels by
 // distance and orientation, then use its mean for any remaining weight.
@@ -518,38 +620,19 @@ vec4 Gather(vec3 p, vec3 n, out float coverage)
     {
         uint id = QueryMember(query, entry);
         Surfel s = u_Surfels[id];
-        if (s.state.x == 0u)
+        vec2 weights = GatherWeights(id, s, p, n, representative == EMPTY && s.state.z != 0u);
+        coverage += weights.x;
+        if (s.state.z == 0u || weights == vec2(0))
             continue;
-        vec3 delta = p - s.positionRadius.xyz;
-        float distanceSquared = dot(delta, delta);
-        float radius = s.positionRadius.w;
-        bool local = distanceSquared < radius * radius;
-        float alignment = smoothstep(0.75, 0.99, dot(n, s.normal.xyz));
-        bool fallback = representative == EMPTY && s.state.z != 0u;
-        float plane = dot(delta, s.normal.xyz);
-        if ((!local && !fallback) || alignment <= 0.0 || plane < -0.025 * radius ||
-            (dot(n, s.normal.xyz) >= 0.995 && plane > 0.025 * radius))
-            continue;
-        float len = sqrt(distanceSquared);
-        float support = alignment * Visibility(id, s, delta, len);
-        if (support <= 0.0)
-            continue;
-        float localWeight = local ? support * (1.0 - smoothstep(0.35 * radius, radius, len)) : 0.0;
-        coverage += localWeight;
         float confidence = min(1.0, float(s.state.z) / 8.0);
         // The smooth radial kernel integrates to 0.47675 of the disk area.
         // Normalize radiance weights by this area; coverage stays geometric.
-        float radianceWeight = localWeight * confidence / 0.47675;
+        float radianceWeight = weights.x * confidence / 0.47675;
         light += s.mean.rgb * radianceWeight;
         total += radianceWeight;
-        if (fallback)
-        {
-            float weight = support * confidence / (1.0 + distanceSquared / (radius * radius));
-            cellLight += s.mean.rgb * weight;
-            cellTotal += weight;
-        }
-        if ((localWeight > 0.0 || fallback) && confidence > 0.0)
-            MarkUsed(id);
+        cellLight += s.mean.rgb * (weights.y * confidence);
+        cellTotal += weights.y * confidence;
+        MarkUsed(id);
     }
     if (total < 1.0 && (representative != EMPTY || cellTotal > 0.0))
     {
@@ -571,6 +654,37 @@ bool BetterGap(float coverage, uint pixel, float bestCoverage, uint bestPixel)
 {
     uint seed = PT_Pcg(u_Frame.x);
     return coverage < bestCoverage || (coverage == bestCoverage && PT_Pcg(pixel ^ seed) < PT_Pcg(bestPixel ^ seed));
+}
+
+// A full leaf can still be truncated. Ordinary screen gaps only need
+// the overflow recheck, without changing recency. Lookahead queries
+// the previous grid from scratch and can wake a cold contributor.
+bool AlreadyCovered(vec3 p, vec3 n, float threshold, bool recheckOnly)
+{
+    uint cell = SurfelGridLookup(p - u_BuiltGridOrigin.xyz);
+    if (cell == SURFEL_GRID_CELLS)
+        return false;
+    uvec2 query = SurfelQuery(cell, p);
+    if (query.y >= QUERY_SURFELS)
+    {
+        uvec2 span = CellSpan(cell);
+        query = uvec2(span.x, span.y - span.x);
+    }
+    else if (recheckOnly)
+        return false;
+    float coverage = 0.0;
+    for (uint i = 0u; i < query.y; ++i)
+    {
+        uint id = QueryMember(query, i);
+        float weight = GatherWeights(id, u_Surfels[id], p, n, false).x;
+        // A predicted hit requests lighting, never screen or bounce feedback.
+        if (!recheckOnly && weight > 0.02 && u_Frame.x - u_Surfels[id].state.w > 4u)
+            atomicMax(u_LastUsed[id], u_Frame.x);
+        coverage += weight;
+        if (coverage >= threshold)
+            return true;
+    }
+    return false;
 }
 
 // The same quarter-area dispatch applies lighting and reduces the 64
@@ -613,10 +727,12 @@ void StoreGap(uint candidate, float coverage)
     vec3 viewPoint = (u_View * vec4(p, 1)).xyz;
     vec3 toCamera = u_Environment.y > 0.5 ? normalize(-viewPoint) : vec3(0, 0, 1);
     float pixelSize = WorldPixelSize(p);
-    float radius = SurfelRadius(p);
+    float radius = SurfelRadius(p, n, pixelSize);
     float projectedTileArea = 256.0 * pixelSize * pixelSize / max(abs(dot(viewNormal, toCamera)), 0.2);
-    float probability = clamp(0.9 * projectedTileArea / (PI * radius * radius), 0.15, 0.85);
-    if (PT_Rand(rng) < probability)
+    // A disk at the minimum world radius can cover dozens of tiles.
+    // Keep their combined spawn rate proportional to uncovered area.
+    float probability = min(0.9 * projectedTileArea / (PI * radius * radius), 0.85);
+    if (PT_Rand(rng) < probability && !AlreadyCovered(p, n, threshold, true))
     {
         u_TileCandidates[tileIndex * 2u] = vec4(p, 1);
         u_TileCandidates[tileIndex * 2u + 1u] = vec4(n, 0);
@@ -624,6 +740,25 @@ void StoreGap(uint candidate, float coverage)
 }
 
 #ifdef TS_SURFEL_TRACE
+void StartDisk(Anchor anchor, vec3 p, vec3 n, vec4 lighting, float radius, bool visible)
+{
+    uint nextFree = atomicAdd(u_SpawnCount, 1u);
+    if (nextFree >= u_FreeCount)
+        return;
+    uint id = u_Slots[nextFree];
+    uint cell = SurfelGridLookup(p - u_GridOrigin.xyz);
+    Surfel s = Surfel(vec4(p, radius), vec4(n, radius),
+        vec4(0, 0, 0, 1), vec4(0), vec4(0), uvec4(u_Frame.x, cell, 0, 0));
+    u_Surfels[id] = s;
+    u_Anchors[id] = anchor;
+    u_LightingNormal[id] = lighting;
+    u_LastUsed[id] = u_Frame.x;
+    u_LastScreen[id] = visible ? u_Frame.x : 0u;
+    ResetDepth(id, radius);
+    u_GuideState[id] = 0u;
+    InsertSurfel(id, s);
+}
+
 void SpawnSurfel(uint tileIndex)
 {
     if (u_Frame.y != 0u)
@@ -650,31 +785,67 @@ void SpawnSurfel(uint tileIndex)
         return;
     Anchor anchor = Anchor(hit.instance, hit.primitive, hit.bary);
     vec3 hitPosition, hitNormal;
-    if (!AnchorSurface(anchor, hitPosition, hitNormal) || abs(dot(n, hitNormal)) < 0.95)
+    vec4 lighting;
+    if (!AnchorSurface(anchor, hitPosition, hitNormal, lighting) || abs(dot(n, hitNormal)) < 0.95)
         return;
     if (dot(n, hitNormal) < 0.0)
     {
         anchor.triangleAndSide |= 0x80000000u;
         hitNormal = -hitNormal;
+        lighting.xyz = -lighting.xyz;
     }
-    p = hitPosition;
-    n = hitNormal;
+    StartDisk(anchor, hitPosition, hitNormal, lighting, SurfelRadius(hitPosition, hitNormal), true);
+}
 
-    uint nextFree = atomicAdd(u_SpawnCount, 1u);
-    if (nextFree >= u_FreeCount)
+#include "SurfelLookahead.glsl"
+
+void SpawnBounceSeed(uint index)
+{
+    // Clear even when the trace dispatch is empty, or the pool is under pressure.
+    if (u_Frame.y != 0u || u_FreeCount < SCREEN_RESERVE)
+    {
+        u_BounceSeeds[index].instance = EMPTY;
         return;
-    uint id = u_Slots[nextFree];
-    float radius = SurfelRadius(p);
-    uint cell = SurfelGridLookup(p - u_GridOrigin.xyz);
-    Surfel s = Surfel(vec4(p, radius), vec4(n, radius),
-        vec4(0, 0, 0, 1), vec4(0), vec4(0), uvec4(u_Frame.x, cell, 0, 0));
-    u_Surfels[id] = s;
-    u_Anchors[id] = anchor;
-    u_LastUsed[id] = u_Frame.x;
-    u_LastScreen[id] = u_Frame.x;
-    ResetDepth(id, radius);
-    u_GuideState[id] = 0u;
-    InsertSurfel(id, s);
+    }
+    Anchor anchor = u_BounceSeeds[index];
+    u_BounceSeeds[index].instance = EMPTY;
+    if (anchor.instance == EMPTY || !RefreshAnchor(anchor))
+        return;
+    vec3 p, n;
+    vec4 lighting;
+    if (!AnchorSurface(anchor, p, n, lighting))
+        return;
+    // Only seed the side that can face the eye. Orthographic rays are
+    // parallel, so a point behind the camera must not reverse this test.
+    float facing = u_Environment.y > 0.5 ? dot(n, u_Camera.xyz - p) : (mat3(u_View) * n).z;
+    if (facing <= 0.0)
+        return;
+    // Use eye distance until the disk has an actual projected footprint.
+    float depth = mix(1.0, length(p - u_Camera.xyz), u_Environment.y);
+    StartDisk(anchor, p, n, lighting, SurfelRadius(p, n, depth * u_Environment.x), false);
+}
+
+// Take at most one candidate from each interval of sorted diffuse rays.
+// The full 8x8 local index gives each slot exactly one possible writer.
+// Probes have their own dispatch and must never overwrite these hits.
+void SaveBounceSeed(PTHit hit, vec3 n)
+{
+    if (pc.stage.x != 10u || u_ActiveArgs.w >= CAPACITY - SCREEN_RESERVE)
+        return;
+    uint ray = SurfelThreadIndex();
+    uint stride = max(64u, (u_Config.w + BOUNCE_SEEDS - 1u) / BOUNCE_SEEDS);
+    uint slot = ray / stride;
+    if (ray % stride != PT_Pcg(slot ^ u_Frame.x) % stride)
+        return;
+    Anchor anchor = Anchor(hit.instance, hit.primitive, hit.bary);
+    vec3 p, geometric;
+    vec4 lighting;
+    if (!AnchorSurface(anchor, p, geometric, lighting))
+        return;
+    // The world-space winding can be reversed by a mirrored instance.
+    if (dot(n, geometric) < 0.0)
+        anchor.triangleAndSide |= 0x80000000u;
+    u_BounceSeeds[slot] = anchor;
 }
 
 void MarkBounce(uint id, uint sourceFrame)
@@ -685,7 +856,7 @@ void MarkBounce(uint id, uint sourceFrame)
 
 // Only read the completed previous estimate. Cell means belong to the later
 // screen pass, and may refer to recycled slots when the camera grid moves.
-vec3 HitIrradiance(vec3 p, vec3 n, uint sourceFrame)
+vec3 HitIrradiance(PTHit hit, vec3 p, vec3 n, uint sourceFrame)
 {
     uint cell = SurfelGridLookup(p - u_GridOrigin.xyz);
     if (cell == SURFEL_GRID_CELLS)
@@ -705,13 +876,17 @@ vec3 HitIrradiance(vec3 p, vec3 n, uint sourceFrame)
         float radius = s.positionRadius.w;
         float dist2 = dot(delta, delta);
         float alignment = dot(s.normal.xyz, n);
-        float separation = abs(dot(delta, s.normal.xyz));
+        float plane = dot(delta, s.normal.xyz);
+        float separation = abs(plane);
         bool coplanar = alignment >= 0.995 && separation <= 0.025 * radius;
-        if (s.state.x == 0u || s.state.z == 0u || alignment <= 0.8 ||
-            (!coplanar && (dist2 >= radius * radius || alignment >= 0.995 || separation > 0.1 * radius)))
+        if (s.state.x == 0u || s.state.z == 0u || alignment <= 0.8)
+            continue;
+        if (!coplanar && (dist2 >= radius * radius || alignment >= 0.995 ||
+                          plane > 0.1 * radius || plane < -0.025 * radius) &&
+            !SurfelSmoothNeighbor(u_LightingNormal[id], delta, radius, plane, n, alignment))
             continue;
         float d = sqrt(dist2);
-        float support = Visibility(id, s, delta, d) * min(1.0, float(s.state.z) / 8.0);
+        float support = RadialVisibility(id, s, delta, d) * min(1.0, float(s.state.z) / 8.0);
         float w = smoothstep(0.8, 0.99, alignment) * (1.0 - smoothstep(0.35, 1.0, d / radius)) * support;
         float fallback = coplanar ? support / (1.0 + dist2 / (radius * radius)) : 0.0;
         planeSum += fallback * vec4(s.mean.rgb, 1);
@@ -725,6 +900,12 @@ vec3 HitIrradiance(vec3 p, vec3 n, uint sourceFrame)
             representative = id;
         }
     }
+    // A missing relay attenuates every subsequent bounce, even when the
+    // receiver has full screen coverage. Seed only real, recently connected
+    // paths without local support or a usable coplanar fallback.
+    if (feedback && total < 0.02 && planeSum.w < 0.05)
+        SaveBounceSeed(hit, n);
+
     // Sparse disks otherwise absorb energy again on every bounce. Fill only
     // the uncovered fraction, using visible, coplanar history from this cell.
     if (total < 0.47675 && planeSum.w > 0.0)
@@ -760,7 +941,7 @@ vec3 TraceBounce(vec3 position, vec3 direction, uint sourceFrame, inout uint rng
     // The cache already contains E/pi. Apply the receiver albedo exactly once,
     // even with emissive-only lighting or a fully shadowed direct sample.
     if ((u_Geometry.w & 1u) != 0u && any(greaterThan(diffuse, vec3(0))))
-        radiance += clamp(diffuse, 0.0, 1.0) * HitIrradiance(bounce.position, bounce.geometricNormal, sourceFrame);
+        radiance += clamp(diffuse, 0.0, 1.0) * HitIrradiance(hit, bounce.position, bounce.geometricNormal, sourceFrame);
     if (u_Config.x == 0u)
         return radiance;
     Surface surface = Surface(bounce.position, bounce.shadingNormal, -direction, vec3(0), vec3(0), 0.0);
@@ -814,6 +995,18 @@ float RelativeNoise(Surfel s)
     return PT_Luminance(sqrt(max(s.variance.rgb, vec3(0.0)))) / brightness;
 }
 
+// Signed distance from the disk center to the side planes. Keep the
+// extra lookahead weight outside the viewport, including the disk rim.
+float OffscreenWeight(vec4 positionRadius)
+{
+    vec4 clip = u_ViewProj * vec4(positionRadius.xyz, 1);
+    vec2 scale = 0.5 * u_Environment.x * vec2(u_Config.yz);
+    vec2 planeDistance = (abs(clip.xy) - clip.w) * scale *
+                         inversesqrt(1.0 + scale * scale * u_Environment.y);
+    float radius = positionRadius.w;
+    return smoothstep(radius, 2.0 * radius, max(planeDistance.x, planeDistance.y));
+}
+
 void Request(uint id)
 {
     u_Requests[id] = uvec2(0);
@@ -822,21 +1015,47 @@ void Request(uint id)
         return;
     uint sinceSpawn = u_Frame.x - s.state.x;
     uint sinceUsed = u_Frame.x - u_LastUsed[id];
-    uint sinceTrace = u_Frame.x - s.state.w;
-    uint request;
-    if (sinceSpawn < 8u || (s.state.z < 8u && sinceUsed <= 8u))
+    // A disk that has never traced a ray has a zero timestamp.
+    uint sinceTrace = u_Frame.x - max(s.state.w, s.state.x);
+    uint sinceScreen = u_Frame.x - u_LastScreen[id];
+
+    // These weights are normalized to the same global budget by AllocateRays.
+    uint request = 1u;
+    if (sinceUsed > 8u)
+    {
+        if (sinceTrace <= 12u)
+            return;
+    }
+    else if ((u_Geometry.w & 8u) != 0u)
         request = 24u;
-    else if ((u_Geometry.w & 8u) != 0u && sinceUsed <= 8u)
-        request = 24u;
-    else if (sinceUsed > 8u)
-        request = sinceTrace > 12u ? 1u : 0u;
     else
     {
+        // Blend into noise-driven sampling as actual observations accumulate.
         float change = max(s.shortMean.a, RelativeNoise(s));
-        request = 1u + uint(23.0 * smoothstep(0.05, 1.8, change));
+        float adaptive = 1.0 + floor(23.0 * smoothstep(0.05, 1.8, change));
+        float confidence = smoothstep(1.0, 8.0, float(s.state.z));
+        const float initial = 16.0;
+        float demand = mix(initial, adaptive, confidence);
+
+        // Resolve records screen use after Request. A disk can already be
+        // visible on its first frame without a recent u_LastScreen stamp.
+        bool refresh = sinceUsed == 0u && sinceTrace > 4u;
+        bool prewarm = u_LastScreen[id] == 0u && sinceSpawn < 8u && s.state.z < 32u;
+        if (refresh || prewarm)
+        {
+            float remaining = refresh ? 1.0 : 1.0 - smoothstep(8.0, 32.0, float(s.state.z));
+            demand = mix(demand, refresh ? 96.0 : 72.0, OffscreenWeight(s.positionRadius) * remaining);
+        }
+
+        // At low budgets a disk without any samples cannot earn screen
+        // feedback in Gather. Increase its priority until the first trace.
+        if (s.state.w == 0u)
+            demand = max(demand, min(72.0, initial * float(sinceTrace + 1u)));
+        else if (sinceScreen <= 2u && sinceTrace > 3u)
+            demand = max(demand, min(72.0, 12.0 * float(sinceTrace - 3u)));
+        request = max(1u, uint(round(demand)));
     }
-    if (request != 0u)
-        u_Requests[id] = uvec2(atomicAdd(u_TotalRequested, request), request);
+    u_Requests[id] = uvec2(atomicAdd(u_TotalRequested, request), request);
 }
 
 // Convert request intervals into ray intervals in either direction (GIBS p. 78).
@@ -872,9 +1091,9 @@ float GuideWeight(uint id)
         0.5 * smoothstep(24.0, 128.0, float(guide >> 16u)) : 0.0;
 }
 
-vec4 SampleDirection(uint id, Surfel s, inout uint rng)
+vec4 SampleDirection(uint id, inout uint rng)
 {
-    vec3 n = s.normal.xyz;
+    vec3 n = u_LightingNormal[id].xyz;
     vec3 t, b;
     PT_Basis(n, t, b);
     uint first = id * GUIDE_SIZE;
@@ -918,14 +1137,14 @@ void CountBin(uint index)
     uint id = u_RayOwners[index];
     Surfel s = u_Surfels[id];
     uint rng = PT_InitRng(id, index - u_Requests[id].x, u_Frame.x);
-    vec4 ray = SampleDirection(id, s, rng);
+    vec4 ray = SampleDirection(id, rng);
     u_RayDirection[index] = ray;
     vec3 t, b;
     PT_Basis(s.normal.xyz, t, b);
     float phi = 2.0 * PI * PT_Rand(rng);
     float radius = min(0.25 * s.positionRadius.w, 0.01) * sqrt(PT_Rand(rng));
     vec3 position = s.positionRadius.xyz + radius * (t * cos(phi) + b * sin(phi));
-    u_RayOffset[index] = vec4(PT_OffsetOrigin(position, s.normal.xyz, ray.xyz) - s.positionRadius.xyz, 0);
+    u_RayOffset[index] = vec4(PT_OffsetOrigin(position, s.normal.xyz, s.normal.xyz) - s.positionRadius.xyz, 0);
     uint bin = SurfelRayBin(SurfelSpatialBin(s.state.y), ray.xyz);
     u_RayRanks[index] = uvec2(bin, atomicAdd(u_BinCounts[bin], 1u));
 }
@@ -948,6 +1167,7 @@ uint Scan64(uint value)
 void PrepareGridDispatch()
 {
     uint groups = (u_TouchedCount + 63u) / 64u;
+    u_BuiltGridOrigin = u_GridOrigin;
     u_GridArgs = uvec4(groups, 1, 1, u_TouchedCount);
     u_GridBlockArgs = uvec4((groups + 63u) / 64u, 1, 1, 0);
     u_DenseArgs = uvec4(0, 1, 1, 0);
@@ -1067,6 +1287,13 @@ void TraceSortedRay(uint sortedIndex)
     uint index = u_SortedRays[sortedIndex];
     uint id = u_RayOwners[index];
     uint rng = PT_InitRng(id, (index - u_Requests[id].x) ^ 0x92b1u, u_Frame.x);
+    // A direction above the interpolated normal may be below the triangle.
+    // Never start a bounce behind the surface or train on the opposite side.
+    if (dot(u_Surfels[id].normal.xyz, u_RayDirection[index].xyz) <= 0.0)
+    {
+        u_RayResults[index] = vec4(0, 0, 0, -1);
+        return;
+    }
     vec3 origin = u_Surfels[id].positionRadius.xyz + u_RayOffset[index].xyz;
     float distance;
     uint sourceFrame = max(u_LastScreen[id], u_Reach[((u_Frame.x & 1u) ^ 1u) * CAPACITY + id]);
@@ -1084,7 +1311,7 @@ void TrainGuide(uint id)
     uvec2 rays = u_Requests[id];
     if (rays.y == 0u)
         return;
-    vec3 n = u_Surfels[id].normal.xyz, t, b;
+    vec3 n = u_LightingNormal[id].xyz, t, b;
     PT_Basis(n, t, b);
     uint first = id * GUIDE_SIZE;
     uint guide = u_GuideState[id];
@@ -1137,6 +1364,7 @@ void Integrate(uint id)
     // exactly that constant. Use the previous, low-variance mean as a
     // control variate. This removes the guide's grazing-angle noise in a
     // nearly uniform enclosure without normalizing by a random PDF sum.
+    vec4 lighting = u_LightingNormal[id];
     vec3 baseline = vec3(0);
     if ((u_Geometry.w & 9u) == 1u && s.state.z >= 16u)
     {
@@ -1147,11 +1375,14 @@ void Integrate(uint id)
     {
         vec4 result = u_RayResults[i];
         vec4 ray = u_RayDirection[i];
-        vec3 contribution = baseline + (result.rgb - baseline) *
-            (max(dot(ray.xyz, s.normal.xyz), 0.0) / (PI * ray.w));
+        // The projected area above both hemispheres is pi * (1 + Ng.Ns) / 2.
+        // A clipped direction carries no light or depth sample.
+        float weight = result.w < 0.0 ? 0.0 :
+            max(dot(ray.xyz, lighting.xyz), 0.0) * 2.0 / (PI * (1.0 + lighting.w) * ray.w);
+        vec3 contribution = baseline + (result.rgb - baseline) * weight;
         sum += contribution;
         sumSquares += contribution * contribution;
-        if (result.w < 2.1 * s.positionRadius.w || s.variance.w != 0.0)
+        if (result.w >= 0.0 && (result.w < 2.1 * s.positionRadius.w || s.variance.w != 0.0))
         {
             vec3 delta = u_RayOffset[i].xyz + ray.xyz * result.w;
             // A miss is effectively infinite. Avoid overflow in length().
@@ -1182,6 +1413,10 @@ void FilterAndAccumulate(uint id)
     vec3 variance = max(second - local * local, max(s.variance.rgb, vec3(0)));
     float noise = sqrt(PT_Luminance(variance)) / max(PT_Luminance(local), 0.025);
     float share = max(smoothstep(0.25, 1.25, noise), 1.0 - min(float(count) / 4.0, 1.0));
+    // A young disk has little temporal support. Share current batches on
+    // a flat, unobstructed patch, fading back to the usual local kernel.
+    float bootstrap = 1.0 - smoothstep(0.0, 48.0, float(s.state.z));
+    share = max(share, bootstrap);
     float mass = float(count), squaresOfWeights = mass;
     vec3 weightedMean = local * mass, weightedSecond = second * mass;
 
@@ -1203,13 +1438,23 @@ void FilterAndAccumulate(uint id)
             float reach = radius + neighborPosition.w;
             float dist = length(delta);
             float thickness = 0.12 * min(radius, neighborPosition.w);
-            float plane = max(abs(dot(delta, s.normal.xyz)), abs(dot(delta, neighborNormal)));
+            float a = dot(delta, neighborNormal), b = dot(-delta, s.normal.xyz);
+            float plane = max(abs(a), abs(b));
+            if (alignment >= 0.995 && plane < 0.025 * min(radius, neighborPosition.w) &&
+                s.variance.w == 0.0 && u_BatchMean[other].w == 0.0)
+                reach *= 1.0 + bootstrap;
             if (dist >= reach || plane >= thickness)
+                continue;
+            if (a < -0.025 * neighborPosition.w &&
+                !SurfelSmoothNeighbor(u_LightingNormal[other], delta, neighborPosition.w, a, s.normal.xyz, alignment))
+                continue;
+            if (b < -0.025 * radius &&
+                !SurfelSmoothNeighbor(u_LightingNormal[id], -delta, radius, b, neighborNormal, alignment))
                 continue;
             vec4 neighborBatch = u_BatchMean[other];
             Surfel donor = Surfel(neighborPosition, vec4(neighborNormal, 0), vec4(0), vec4(0),
                                   vec4(0, 0, 0, neighborBatch.w), uvec4(0));
-            float visible = min(Visibility(other, donor, delta, dist), Visibility(id, s, -delta, dist));
+            float visible = min(RadialVisibility(other, donor, delta, dist), RadialVisibility(id, s, -delta, dist));
             float kernel = share * smoothstep(0.90, 0.99, alignment) *
                 (1.0 - smoothstep(0.0, reach, dist)) * (1.0 - smoothstep(0.0, thickness, plane)) * visible;
             if (kernel <= 0.0)
@@ -1364,7 +1609,7 @@ vec4 VisualizeSurfels(uvec2 pixel)
 
 void main()
 {
-    uint index = gl_WorkGroupID.x * 64u + gl_LocalInvocationIndex;
+    uint index = SurfelThreadIndex();
     uint stage = pc.stage.x;
 #ifdef TS_SURFEL_TRACE
     if (stage == 3u)
@@ -1387,6 +1632,12 @@ void main()
             SpawnSurfel(tile);
         }
     }
+    else if (stage == 32u)
+        FindAhead(index);
+    else if (stage == 33u)
+        SpawnAhead(index);
+    else if (stage == 34u)
+        SpawnBounceSeed(index);
     else if (stage == 30u)
         TraceProbe(index);
     else if (index < u_Config.w)
@@ -1494,7 +1745,7 @@ void main()
         u_RegistrationCount[index] = 0u;
         u_Reach[(u_Frame.x & 1u) * CAPACITY + index] = 0u;
         Surfel s = u_Surfels[index];
-        if (u_Frame.y != 0u || s.state.x == 0u || u_Frame.x - u_LastUsed[index] > RECYCLE_AGE || !RemapSurfel(index, s))
+        if (u_Frame.y != 0u || s.state.x == 0u || u_Frame.x - u_LastUsed[index] > uint(u_Disk.z) || !RemapSurfel(index, s))
         {
             u_Surfels[index].state.x = 0u;
             u_Reach[((u_Frame.x & 1u) ^ 1u) * CAPACITY + index] = 0u;
@@ -1506,7 +1757,7 @@ void main()
             // the last useful footprint while still respecting grid bounds.
             vec4 clip = u_ViewProj * vec4(s.positionRadius.xyz, 1);
             if (clip.w > 0.0 && clip.z >= 0.0 && all(lessThanEqual(abs(clip.xy), vec2(clip.w))))
-                s.positionRadius.w = SurfelRadius(s.positionRadius.xyz);
+                s.positionRadius.w = SurfelRadius(s.positionRadius.xyz, s.normal.xyz);
             else
                 s.positionRadius.w = min(s.positionRadius.w, SurfelGridRadiusLimit(s.positionRadius.xyz - u_GridOrigin.xyz));
             float diameter = 2.0 * s.positionRadius.w;
@@ -1546,7 +1797,16 @@ void main()
     else if (stage == 29u)
     {
         if (index == 0u)
-            u_RayArgs = uvec4(u_TotalRequested == 0u ? 0u : (u_Config.w + 63u) / 64u, 1, 1, 0);
+        {
+            // Indirect dispatch only consumes xyz. Carry the previous live count in w.
+            // RebuildGrid already freed stale anchors. MarkRetired protects newborns,
+            // so every subsequent retirement also comes from the previous population.
+            uint previous = u_Frame.y != 0u ? 0u : u_RayArgs.w;
+            uint kept = CAPACITY - u_FreeCount - u_GridBlockArgs.w;
+            uint created = min(u_SpawnCount, u_FreeCount);
+            u_DiskStats = uvec4(created, previous - kept, kept, u_SpawnCount - created);
+            u_RayArgs = uvec4(u_TotalRequested == 0u ? 0u : (u_Config.w + 63u) / 64u, 1, 1, kept + created);
+        }
     }
     else if (stage == 4u)
         Request(index);

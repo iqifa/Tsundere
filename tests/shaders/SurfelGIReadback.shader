@@ -4,7 +4,7 @@
 #include "../../res/shaders/include/SurfelGrid.glsl"
 
 layout(local_size_x = 64) in;
-layout(push_constant) uniform Diagnostic { uvec4 u_Check; }; // ray budget, zero when disabled
+layout(push_constant) uniform Diagnostic { uvec4 u_Check; }; // budget (0 disables), probes, sphere, region (full/right/left/pitch)
 layout(binding = 0) uniform sampler2D u_Deferred;
 layout(binding = 1) uniform sampler2D u_Surfel;
 layout(binding = 2) uniform sampler2D u_Normal;
@@ -13,9 +13,9 @@ struct Record
     vec4 positionRed, normalSamples;
     uvec4 identity; // instance, birth, rays, rays with mixed PDF
     uvec4 usage;    // last screen, last contribution, newest screen origin, last trace
-    vec4 shortMean, variance;
+    vec4 shortMean, variance, lightingNormal;
 };
-layout(std430, binding = 3) writeonly buffer Readback { vec4 values[14]; Record records[]; };
+layout(std430, binding = 3) writeonly buffer Readback { vec4 values[16]; Record records[]; };
 
 const uint TestCapacity = 32768u;
 const uint TestRayCapacity = 131072u;
@@ -42,7 +42,11 @@ layout(std430, binding = 6) readonly buffer Bins
     uint blocks[SURFEL_BIN_BLOCKS];
 };
 layout(std430, binding = 7) readonly buffer Depth { float depthScales[]; };
-layout(std430, binding = 10) readonly buffer Anchors { uvec4 anchors[]; };
+layout(std430, binding = 10) readonly buffer Anchors
+{
+    uvec4 anchors[TestCapacity];
+    vec4 lightingNormals[TestCapacity];
+};
 layout(std430, binding = 11) readonly buffer CellMeans { uvec2 cellMeans[]; };
 layout(binding = 12) uniform sampler2D u_Atlas;
 layout(binding = 13) uniform sampler2D u_CameraDepth;
@@ -59,7 +63,8 @@ layout(std430, binding = 9) readonly buffer Grid
     uint cellStarts[SURFEL_GRID_CELLS];
     uint members[];
 };
-shared uvec4 checks[64];
+shared vec2 edgeEnergy[64];
+shared uvec4 checks[64], surfaceChecks[64];
 shared uvec4 transport[64];
 shared uvec4 occupancy[64];
 shared uvec4 validKeys[64], primed[64];
@@ -69,7 +74,7 @@ shared vec2 greenBlue[64];
 void CheckLiveDispatch(uint lane)
 {
     uvec4 result = uvec4(0);
-    uvec4 grid = uvec4(0);
+    uvec4 grid = uvec4(0), surface = uvec4(0);
     uvec4 keys = uvec4(0), seeded = uvec4(0);
     vec4 moments = vec4(0);
     vec2 gb = vec2(0);
@@ -118,9 +123,18 @@ void CheckLiveDispatch(uint lane)
                 blocks[rank.x / 64u] + offsets[rank.x] + rank.y == i &&
                 abs(dot(ray.xyz, ray.xyz) - 1.0) < 1e-4 && ray.w > 0.0)
                 ++result.x;
-            float cosinePdf = max(dot(ray.xyz, owner.normal.xyz), 0.0) * (1.0 / 3.141592654);
+            vec4 lighting = lightingNormals[owners[source]];
+            float cosinePdf = max(dot(ray.xyz, lighting.xyz), 0.0) / 3.141592654;
+            bool clipped = radiance[source].w < 0.0;
+            float faceCosine = dot(ray.xyz, owner.normal.xyz);
+            if (clipped)
+                ++surface.w;
+            if ((clipped && (faceCosine > 1e-5 || any(notEqual(radiance[source].rgb, vec3(0))))) ||
+                (!clipped && faceCosine < -1e-5) || dot(ray.xyz, lighting.xyz) < -1e-5 ||
+                dot(offsetsFromDisk[source].xyz, owner.normal.xyz) <= 0.0)
+                ++result.z;
             // Single-bounce estimator before any spatial or temporal filter.
-            vec3 estimate = radiance[source].rgb * cosinePdf / ray.w;
+            vec3 estimate = radiance[source].rgb * cosinePdf / ray.w * (2.0 / (1.0 + lighting.w));
             moments += vec4(estimate.r, estimate.r * estimate.r, float(estimate.r > 0.0), 1);
             gb += estimate.gb;
             if (abs(cosinePdf - ray.w) > 1e-4)
@@ -139,14 +153,14 @@ void CheckLiveDispatch(uint lane)
             for (uint i = rays.x; i < rays.x + rays.y && i < u_Check.x; ++i)
             {
                 vec4 ray = directions[i];
-                float pdf = max(dot(ray.xyz, s.normal.xyz), 0.0) / 3.141592654;
+                float pdf = max(dot(ray.xyz, lightingNormals[id].xyz), 0.0) / 3.141592654;
                 if (abs(pdf - ray.w) > 1e-4)
                     ++mixed;
             }
             records[id] = Record(vec4(s.positionRadius.xyz, s.mean.r), vec4(s.normal.xyz, float(s.state.z)),
                 uvec4(anchors[id].x, s.state.x, rays.y, mixed),
                 uvec4(lastScreen[id], lastUsed[id], max(reach[id], reach[id + TestCapacity]), s.state.w),
-                s.shortMean, s.variance);
+                s.shortMean, s.variance, lightingNormals[id]);
             evidence.y = min(evidence.y, s.state.x);
             if (abs(s.positionRadius.z + 0.15) < 0.002)
                 ++evidence.z;
@@ -182,6 +196,43 @@ void CheckLiveDispatch(uint lane)
             }
         }
     }
+    edgeEnergy[lane] = vec2(0);
+    if (u_Check.w == 4u)
+    {
+        // Top and bottom 16 rows, ignoring the background outside the box.
+        // Match the deferred pass by applying the GI coverage exactly once.
+        ivec2 size = textureSize(u_Surfel, 0);
+        surface = uvec4(0);
+        for (int i = int(lane); i < 16 * size.x; i += 64)
+        for (int edge = 0; edge < 2; ++edge)
+        {
+            int y = i / size.x;
+            ivec2 pixel = ivec2(i % size.x, edge == 0 ? size.y - 1 - y : y);
+            if (all(equal(texelFetch(u_Normal, pixel, 0).xyz, vec3(0)))) continue;
+            vec4 gi = texelFetch(u_Surfel, pixel, 0);
+            ++surface[edge];
+            if (!(gi.a >= 0.99)) ++surface[edge + 2];
+            edgeEnergy[lane][edge] += gi.a * dot(gi.rgb, vec3(0.2126, 0.7152, 0.0722));
+        }
+    }
+    else if (u_Check.z != 0u || u_Check.w != 0u)
+    {
+        ivec2 size = textureSize(u_Surfel, 0);
+        int width = u_Check.w >= 2u ? 16 : size.x;
+        int offset = u_Check.w == 2u ? size.x - width : 0;
+        for (uint i = lane; i < uint(width * size.y); i += 64u)
+        {
+            ivec2 pixel = ivec2(offset + int(i) % width, int(i) / width);
+            if (u_Check.z != 0u && texelFetch(u_Normal, pixel, 0).z < 0.35)
+                continue;
+            vec4 gi = texelFetch(u_Surfel, pixel, 0);
+            ++surface.x;
+            if (!(gi.a >= 0.99)) ++surface.y;
+            if (!(gi.r > 0.01 && gi.r < 1.2) ||
+                (u_Check.w >= 2u && !(texelFetch(u_Deferred, pixel, 0).r > 0.005))) ++surface.z;
+        }
+    }
+    surfaceChecks[lane] = surface;
     checks[lane] = result;
     transport[lane] = evidence;
     occupancy[lane] = grid;
@@ -195,6 +246,8 @@ void CheckLiveDispatch(uint lane)
         if (lane < step)
         {
             checks[lane] += checks[lane + step];
+            surfaceChecks[lane] += surfaceChecks[lane + step];
+            edgeEnergy[lane] += edgeEnergy[lane + step];
             occupancy[lane] += occupancy[lane + step];
             validKeys[lane] += validKeys[lane + step];
             primed[lane] += primed[lane + step];
@@ -206,6 +259,23 @@ void CheckLiveDispatch(uint lane)
         }
         barrier();
     }
+}
+
+// At a shallow edge, only normals bending toward the adjacent face
+// may share light. Parallel sheets and flat-shaded creases stay separate.
+bool CheckSmoothEdge()
+{
+    vec3 face = vec3(0, 0, 1);
+    vec3 neighbor = normalize(vec3(0.13, 0, 1));
+    vec3 smoothN = normalize(face + neighbor);
+    vec4 lighting = vec4(smoothN, smoothN.z);
+    vec3 chord = vec3(0.8, 0, -0.05);
+    vec3 offset = vec3(0.1, 0, -0.08);
+    return SurfelSmoothNeighbor(lighting, chord, 1, chord.z, neighbor, neighbor.z) &&
+          !SurfelSmoothNeighbor(vec4(face, 1), chord, 1, chord.z, neighbor, neighbor.z) &&
+          !SurfelSmoothNeighbor(lighting, chord, 1, chord.z, face, 1) &&
+          !SurfelSmoothNeighbor(lighting, offset, 1, offset.z, neighbor, neighbor.z) &&
+          !SurfelSmoothNeighbor(lighting, chord, 0.6, chord.z, neighbor, neighbor.z);
 }
 
 vec4 CheckGridGeometry()
@@ -276,7 +346,11 @@ void main()
     values[11] = u_Check.y != 0u ? vec4(primed[0]) : texelFetch(u_Surfel, center, 0);
     values[12] = rawObservations[0];
     values[13] = vec4(rawObservations[0].x, greenBlue[0], rawObservations[0].w);
+    values[14] = vec4(surfaceChecks[0]);
+    values[15] = u_Check.w == 4u ? vec4(edgeEnergy[0], freeCount, spawned) :
+                 u_Check.w != 0u ? vec4(min(spawned, freeCount), denseArgs.x, denseArgs.w, activeArgs.w) : vec4(0);
     uint errors = checks[0].z + checks[0].w;
+    if (u_Check.z != 0u && !CheckSmoothEdge()) ++errors;
     if (u_Check.x != 0u && transport[0].w > activeArgs.w) ++errors;
     values[7] = vec4(u_Check.x != 0u ? requested : 0u, checks[0].x, checks[0].y, errors);
 }

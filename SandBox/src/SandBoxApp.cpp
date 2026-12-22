@@ -24,7 +24,7 @@ public:
 		auto* viewport = new VulkanExampleLayer(m_ActivateScene, "OpenGL- Example");
 #endif
 		PushLayer(viewport);
-		gui->SetWindowMenu([viewport] { viewport->DrawPostProcessMenu(); });
+		gui->SetWindowMenu([viewport] { viewport->DrawWindowMenu(); });
 		//PushLayer(new ExampleLayer(m_ActivateScene, "Example"));
 		auto* inspector = new Inspect(m_ActivateScene, "Inspect");
 		PushLayer(inspector);
