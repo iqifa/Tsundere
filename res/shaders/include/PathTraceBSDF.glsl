@@ -1,6 +1,7 @@
 #ifndef TS_PATH_TRACE_BSDF_GLSL
 #define TS_PATH_TRACE_BSDF_GLSL
 #include "PBR.glsl"
+#include "PathTraceWater.glsl"
 
 Surface PT_PBRSurface(PTSurface s, PTMaterial m, vec3 V) {
     return MakePBRSurface(s.position,s.shadingNormal,V,m.baseColor.rgb,m.metallic);
@@ -30,7 +31,7 @@ float PT_BsdfPdf(PTMaterial m, Surface s, vec3 L) {
 // Sample the diffuse/multiscatter + GGX VNDF mixture and divide the COMPLETE BSDF
 // by its mixture PDF. Metallic is continuous; dielectrics retain their 4% specular lobe.
 // No delta shortcut: raster and PT use the same minimum GGX roughness.
-bool PT_SampleBsdf(PTMaterial m, PTSurface s, vec3 V, inout uint rng, out vec3 L, out vec3 weight) {
+bool PT_SampleStandard(PTMaterial m, PTSurface s, vec3 V, inout uint rng, out vec3 L, out vec3 weight) {
     Surface surf = PT_PBRSurface(s,m,V);
     weight = vec3(0); L = surf.N;
     if (dot(surf.N,surf.V) <= 0.0) return false;
@@ -45,5 +46,11 @@ bool PT_SampleBsdf(PTMaterial m, PTSurface s, vec3 V, inout uint rng, out vec3 L
     if (pdf <= 0.0) return false;
     weight = PBRBsdfCos(surf,L,m.roughness)/pdf;
     return true;
+}
+
+bool PT_SampleBsdf(PTMaterial m, PTSurface s, vec3 V, inout uint rng, out vec3 L, out vec3 weight) {
+    if (m.type == PT_MATERIAL_WATER)
+        return PT_SampleWater(m, s, V, rng, L, weight);
+    return PT_SampleStandard(m, s, V, rng, L, weight);
 }
 #endif

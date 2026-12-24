@@ -64,6 +64,7 @@ namespace
     struct ShaderSourceFile
     {
         bool Transparent = false;
+        bool Water = false;
         MaterialRenderPass RenderPass = MaterialRenderPass::Legacy;
         DeferredShadingModel ShadingModel = DeferredShadingModel::DefaultLit;
         bool HasShadingModel = false;
@@ -140,9 +141,10 @@ namespace
         {
             bool marker = true;
             const auto directive = Trim(line.substr(0, line.find("//")));
-            if (directive == "#render_queue transparent")
+            if (directive == "#render_queue transparent" || directive == "#render_queue water")
             {
                 out.Transparent = true;
+                out.Water = directive == "#render_queue water";
             }
             else if (directive.rfind("#render_pass", 0) == 0)
             {
@@ -758,6 +760,7 @@ CompiledShader CompileShaderFile(const std::string& filepath, ShaderTarget targe
         return result;
     }
     result.Reflection.Transparent = file.Transparent;
+    result.Reflection.Water = file.Water;
     result.Reflection.RenderPass = file.RenderPass;
     result.Reflection.ShadingModel = file.ShadingModel;
 

@@ -324,7 +324,7 @@ void VulkanExampleLayer::DrawViewportTools(const ImVec2& min, const ImVec2& max,
 	const glm::vec2 mouse(io.MousePos.x, io.MousePos.y);
 	const auto& camera = m_GraphFrameData->Camera;
 	const ViewportProjection viewport{
-		m_TAAOutputAvailable ? camera.ViewProj : camera.JitteredViewProj,
+		glm::inverse(m_OverscanProjection) * (m_TAAOutputAvailable ? camera.ViewProj : camera.JitteredViewProj),
 		{ min.x, min.y }, { max.x - min.x, max.y - min.y }
 	};
 	auto& registry = m_Context->m_Registry;

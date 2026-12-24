@@ -58,7 +58,7 @@ int main() { try {
                 Require(CompileShaderFile(path,target).Success,path);
         auto pt = CompileShaderFile("res/shaders/PathTraceBVH.shader",target);
         auto block = pt.Reflection.FindStorageBlock(2);
-        Require(block && block->Members[0].ArrayStride == 80,"PT material ABI mismatch");
+        Require(block && block->Members[0].ArrayStride == 112,"PT material ABI mismatch");
         Require(pt.Reflection.FindStorageBlock(5),"PT texture cache missing");
     }
     Require(glfwInit(),"GLFW"); glfwWindowHint(GLFW_VISIBLE,GLFW_FALSE);

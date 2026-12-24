@@ -356,11 +356,11 @@ int main() { try {
         glDrawArrays(GL_TRIANGLES,0,3);glm::vec4 c;glReadBuffer(GL_COLOR_ATTACHMENT0);glReadPixels(0,0,1,1,GL_RGBA,GL_FLOAT,&c[0]);
         return glm::vec3(c);
     };
-    auto trace=[&](float metallic,float rough,uint32_t samples,bool bsdf=false,bool blocked=false,bool shadowed=false) {
+    auto trace=[&](float metallic,float rough,uint32_t samples,uint32_t mode=0,bool blocked=false,bool shadowed=false) {
         std::array<uint32_t,52> data{};data[40]=uint32_t(lights.size());upload(4,GL_UNIFORM_BUFFER,0,data.data(),sizeof(data));
         struct TestSurface {glm::vec4 baseMetal,positionRough,normal,view;glm::uvec4 config;};
         TestSurface test{glm::vec4(base,metallic),glm::vec4(0,0,0,rough),glm::vec4(0,0,1,0),glm::vec4(0,0,1,0),
-            glm::uvec4(samples,bsdf,blocked,shadowed)};
+            glm::uvec4(samples,mode,blocked,shadowed)};
         upload(5,GL_UNIFORM_BUFFER,6,&test,sizeof(test));
         upload(3,GL_SHADER_STORAGE_BUFFER,3,lights.data(),lights.size()*sizeof(LightData));
         upload(6,GL_SHADER_STORAGE_BUFFER,7,nullptr,samples*sizeof(glm::vec4));
@@ -407,6 +407,10 @@ int main() { try {
     Close(lo,hi,0.01f,"Metallic threshold discontinuity");
     Close(trace(0,0.5f,1,false,true,true),glm::vec3(0),0,"PT shadow blocker ignored");
     Close(trace(0,0.5f,1,false,true,false),raster(true,0,0.5f),0.0002f,"Unoccluded direct view");
+    const float ior=1.333f, f0=std::pow((ior-1)/(ior+1),2.0f), T=std::exp(-1.0f);
+    Close(trace(0,0,262144,2),glm::vec3(f0,f0+(1-f0)/(ior*ior),1),0.002f,"Water normal incidence");
+    Close(trace(0,0,64,3),glm::vec3(1,1,0.5f),0.0001f,"Water total internal reflection");
+    Close(trace(0,0,64,4),glm::vec3(T,(1+T)*0.5f,1),0.0001f,"Water extinction and in-scattering");
     // Finite mixture weights, plus a high-resolution independent hemisphere integral.
     for(float metallic:{0.0f,0.5f,1.0f}) {
         glm::dvec3 expected(0);const int n=512;

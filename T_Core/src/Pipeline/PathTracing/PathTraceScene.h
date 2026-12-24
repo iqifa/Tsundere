@@ -44,8 +44,9 @@ namespace PathTracing
 
 	constexpr uint32_t MaterialDiffuse = 0;
 	constexpr uint32_t MaterialMetal = 1;
+	constexpr uint32_t MaterialWater = 2;
 
-	// std430，80 字节。PathTraceCommon.glsl: PTMaterial
+	// std430，112 字节。PathTraceCommon.glsl: PTMaterial
 	struct GPUMaterial
 	{
 		glm::vec4 baseColor{ 0.8f, 0.8f, 0.8f, 1.0f };
@@ -56,9 +57,12 @@ namespace PathTracing
 		uint32_t flags = 0;
 		glm::vec4 tilingOffset{ 1, 1, 0, 0 };
 		glm::uvec4 baseColorTexture{ 0u }; // padded texel offset, width, height, sampling flags
+		glm::vec4 absorptionIOR{ 0.0f };
+		glm::vec4 scatteringWave{ 0.0f };
 	};
-	static_assert(sizeof(GPUMaterial) == 80 && offsetof(GPUMaterial, roughness) == 32 &&
-		offsetof(GPUMaterial, baseColorTexture) == 64,
+	static_assert(sizeof(GPUMaterial) == 112 && offsetof(GPUMaterial, roughness) == 32 &&
+		offsetof(GPUMaterial, baseColorTexture) == 64 && offsetof(GPUMaterial, absorptionIOR) == 80 &&
+		offsetof(GPUMaterial, scatteringWave) == 96,
 		"GPUMaterial must match PTMaterial in PathTraceCommon.glsl");
 
 	// std430，64 字节。与 DeferredLightPass::GPULight / Lighting.glsl Light 同布局。
@@ -166,6 +170,7 @@ public:
 	// Unlike the path tracer's accumulation key, this excludes mesh motion.
 	uint64_t GetShadingRevision() const { return m_ShadingRevision; }
 	bool HasTransparentMaterials() const { return m_HasTransparent; }
+	bool HasWater() const { return m_HasWater; }
 	bool IsOpaqueRayTarget(uint32_t materialIndex) const
 	{
 		return materialIndex >= m_MaterialMasks.size() || (m_MaterialMasks[materialIndex] & 1u) != 0;
@@ -218,6 +223,7 @@ private:
 	uint64_t m_LightRevision = 0;
 	uint64_t m_ShadingRevision = 0;
 	bool m_HasTransparent = false, m_HasCutout = false;
+	bool m_HasWater = false;
 	std::vector<uint8_t> m_MaterialMasks;
 	UpdateInfo m_LastUpdate;
 	std::string m_Status;

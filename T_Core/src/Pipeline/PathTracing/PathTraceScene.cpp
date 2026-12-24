@@ -76,6 +76,21 @@ namespace PathTracing
 		if (!material)
 			return out;
 
+		if (auto shader = material->GetShader(); shader && shader->GetReflection().Water)
+		{
+			auto coefficients = [&](const char* name, glm::vec3 value) {
+				ReadColor(material->GetParameter(name), value);
+				return glm::max(value, glm::vec3(0.0f));
+			};
+			out.type = MaterialWater;
+			out.baseColor = glm::vec4(coefficients("u_WaterColor", {0.24f, 0.39f, 0.45f}), 1.0f);
+			out.absorptionIOR = glm::vec4(coefficients("u_Absorption", {1.65f, 0.42f, 0.18f}),
+				glm::max(1.001f, ReadFloat(material->GetParameter("u_IOR"), 1.333f)));
+			out.scatteringWave = glm::vec4(coefficients("u_Scattering", {0.1f, 0.48f, 0.55f}),
+				ReadFloat(material->GetParameter("u_WaveStrength"), 1.0f));
+			return out;
+		}
+
 		glm::vec3 color(0.8f);
 		if (ReadColor(FindParameter(material, { "u_BaseColor", "u_Color", "baseColor", "albedo", "color", "diffuseColor" }), color))
 			out.baseColor = glm::vec4(glm::max(color, glm::vec3(0.0f)), 1.0f);
@@ -87,8 +102,7 @@ namespace PathTracing
 
 		out.roughness = glm::clamp(ReadFloat(FindParameter(material, { "u_Roughness", "roughness" }), 0.5f), 0.0f, 1.0f);
 		out.metallic = glm::clamp(ReadFloat(FindParameter(material, { "u_Metallic", "metallic" }), 0.0f), 0.0f, 1.0f);
-		// All materials use the shared continuous metallic/roughness BSDF.
-		out.type = MaterialDiffuse; // reserved ABI field; no metallic threshold
+		// Standard uses the continuous metallic/roughness BSDF.
 		// Reserved flags word carries the cutout threshold as float bits.
 		const float cutoff = glm::clamp(material->GetFloat("u_AlphaCutoff"), 0.0f, 1.0f);
 		if (cutoff > 0.0f)
@@ -296,6 +310,8 @@ bool PathTraceScene::UpdateMaterials()
 		std::memcmp(materials.data(), m_Materials.data(), materials.size() * sizeof(GPUMaterial)) == 0;
 	if (same)
 		return !texturesSame;
+	m_HasWater = std::any_of(materials.begin(), materials.end(),
+		[](const GPUMaterial& m) { return m.type == MaterialWater; });
 	m_HasCutout = std::any_of(materials.begin(), materials.end(),
 		[](const GPUMaterial& m) { return m.flags != 0u; });
 	m_Materials = std::move(materials);

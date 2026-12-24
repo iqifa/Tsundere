@@ -90,7 +90,10 @@ private:
 
 	uint32_t m_GraphBuiltWidth = 0;
 	uint32_t m_GraphBuiltHeight = 0;
+	glm::uvec4 m_ViewportCrop{};
+	glm::mat4 m_OverscanProjection{1.0f};
 	bool m_GraphDirty = true;
+	bool m_RenderWater = false;
 	bool m_RayShadows = true;
 	bool m_SurfelGIEnabled = false;
 	SurfelGIPanel m_SurfelPanel;

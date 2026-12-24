@@ -11,7 +11,7 @@
 //   * 自发光几何只在 BSDF 采样命中时累加（不对它做 NEE）；
 //   * 环境只在路径未命中时累加（不对它做 NEE）。
 // 发光几何/环境不会与 NEE 重复计数；面光 NEE 内部用面积采样 + GGX 采样的 MIS。
-// 所有材质使用共享 GGX + 漫反射混合模型。
+// 标准材质采样 GGX + 漫反射，水面采样介电反射或折射。
 
 #ifndef TS_PATH_TRACE_COMMON_GLSL
 #error Include a PathTraceTrace*.glsl adapter before PathTraceIntegrator.glsl
@@ -52,6 +52,7 @@ vec3 PT_TracePath(PTRay ray, inout uint rng)
     uint maxBounces = u_Frame.z;
     uint rrStart = uint(u_Params.y);
     uint debugMode = u_Config.y;
+    uint medium = PT_AIR;
 
     for (uint bounce = 0u; bounce <= maxBounces; ++bounce)
     {
@@ -60,31 +61,42 @@ vec3 PT_TracePath(PTRay ray, inout uint rng)
         {
             if (g_PTTraversalOverflow)
                 break;
+            if (medium != PT_AIR)
+                PT_ApplyWater(u_Materials[medium], PT_INF, throughput, radiance);
             radiance += throughput * (debugMode != PT_DEBUG_NONE ? vec3(0.0) : PT_Environment(ray.direction));
             break;
         }
 
         PTSurface s = PT_ReconstructSurface(hit, ray.direction);
         PTMaterial m = u_Materials[s.material];
-        m.baseColor *= PT_SampleBaseColor(m.baseColorTexture, MaterialUV(s.uv, m.tilingOffset));
+        if (m.type != PT_MATERIAL_WATER)
+            m.baseColor *= PT_SampleBaseColor(m.baseColorTexture, MaterialUV(s.uv, m.tilingOffset));
         vec3 V = -ray.direction;
 
         if (debugMode == PT_DEBUG_DIRECT || debugMode == PT_DEBUG_DIRECT_SHADOWED)
-            return PT_DirectLighting(s, m, V, rng, debugMode == PT_DEBUG_DIRECT_SHADOWED);
+            return PT_DirectLighting(s, m, V, rng, debugMode == PT_DEBUG_DIRECT_SHADOWED, medium);
         if (debugMode != PT_DEBUG_NONE)
             return PT_DebugColor(debugMode, s, m, hit.t);
 
+        // A primary back-face hit starts inside water. Keep the medium across
+        // submerged opaque bounces and internal reflection until transmission.
+        if (bounce == 0u && m.type == PT_MATERIAL_WATER && !s.frontFace)
+            medium = s.material;
+        if (medium != PT_AIR)
+            PT_ApplyWater(u_Materials[medium], hit.t, throughput, radiance);
         radiance += throughput * m.emission.rgb;
 
         // 最后一个顶点只收自发光：再往下发射线也不会被统计
         if (bounce == maxBounces)
             break;
 
-        radiance += throughput * PT_DirectLighting(s, m, V, rng, true);
+        radiance += throughput * PT_DirectLighting(s, m, V, rng, true, medium);
 
         vec3 L, weight;
         if (!PT_SampleBsdf(m, s, V, rng, L, weight))
             break;
+        if (m.type == PT_MATERIAL_WATER && dot(L, s.geometricNormal) < 0.0)
+            medium = s.frontFace ? s.material : PT_AIR;
         throughput *= weight;
         if (max(throughput.r, max(throughput.g, throughput.b)) <= 0.0)
             break;

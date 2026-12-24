@@ -23,6 +23,9 @@ public:
 		RHITexture2D* localShadow = nullptr;
 		RHITexture2D* surfelProbes = nullptr;
 		Ref<RHIBuffer> surfelFeedback;
+		Ref<RHIBuffer> passUniforms; // Optional replacement for the geometry frame block.
+		Ref<RHIBuffer> passLights;
+		Ref<RHITextureCube> sceneSky;
 	};
 
 	explicit ForwardMeshRenderer(bool gbuffer = false) : m_GBuffer(gbuffer)
@@ -89,8 +92,7 @@ public:
 		m_PipelineDesc = std::move(desc);
 	}
 
-	void UploadFrame(Scene& scene, const RGFrameData& frameData, RHITexture2D* shadowTex,
-		bool stableProjection = false, RHITexture2D* localShadowTex = nullptr)
+	void UploadCamera(const RGFrameData& frameData, bool stableProjection)
 	{
 		const auto& frameCamera = frameData.Camera;
 		CameraUBO camera;
@@ -98,6 +100,12 @@ public:
 		camera.viewProj = frameCamera.ViewProj;
 		camera.prevViewProj = frameCamera.PrevViewProj;
 		m_CameraUBO->Upload(&camera, sizeof(camera));
+	}
+
+	void UploadFrame(Scene& scene, const RGFrameData& frameData, RHITexture2D* shadowTex,
+		bool stableProjection = false, RHITexture2D* localShadowTex = nullptr)
+	{
+		UploadCamera(frameData, stableProjection);
 		if (m_GBuffer)
 			return;
 		if (m_ShadowTLAS != frameData.ShadowTLAS || m_ShadowSampling != frameData.ShadowSampling)
@@ -179,7 +187,7 @@ public:
 	void Draw(RHICommandBuffer& cmd, RHIMesh& mesh, const Ref<Engine::Material>& material,
 		const glm::mat4& model, const glm::mat4& prevModel, const Textures& textures)
 	{
-		ShaderState* state = GetShaderState(material->GetShader());
+		ShaderState* state = GetShaderState(material->GetShader(), textures);
 		if (!state)
 			return;
 		cmd.BindPipeline(state->pipeline);
@@ -274,7 +282,7 @@ private:
 		bool hasDescriptors = false;
 	};
 
-	ShaderState* GetShaderState(const Ref<RHIShader>& shader)
+	ShaderState* GetShaderState(const Ref<RHIShader>& shader, const Textures& textures)
 	{
 		if (auto it = m_ShaderStates.find(shader.get()); it != m_ShaderStates.end())
 			return &it->second;
@@ -301,7 +309,7 @@ private:
 					block.Members[0].Offset == 0 && block.Members[0].ArrayStride == sizeof(LocalLightData);
 			});
 		const bool validLayout = (m_GBuffer ? (!frameBlock || frameBlock->Size == sizeof(GBufferDrawUBO))
-			: (frameBlock && frameBlock->Size == sizeof(GeometryFrameUBO))) &&
+			: (frameBlock && frameBlock->Size == (textures.passUniforms ? textures.passUniforms->GetSize() : sizeof(GeometryFrameUBO)))) &&
 			(m_GBuffer ? (!cameraBlock || cameraBlock->Size == sizeof(CameraUBO))
 			 : (cameraBlock && cameraBlock->Size == sizeof(CameraUBO))) &&
 			((m_GBuffer && reflection.PushConstants.empty()) ||
@@ -325,7 +333,7 @@ private:
 		state.descriptors = RHIDescriptorSet::Create();
 		if (!state.descriptors)
 			return nullptr;
-		BindDeclaredFrameDescriptors(state);
+		BindDeclaredFrameDescriptors(state, textures);
 		for (const auto& block : reflection.UniformBlocks)
 		{
 			if (!m_GBuffer && block.Set == 0 && block.Binding == 0 &&
@@ -418,7 +426,7 @@ private:
 		return entry.buffer;
 	}
 
-    void BindDeclaredFrameDescriptors(ShaderState& state)
+    void BindDeclaredFrameDescriptors(ShaderState& state, const Textures& textures)
     {
         const auto& reflection = state.shader->GetReflection();
         if (m_ShadowTLAS && !reflection.AccelerationStructures.empty())
@@ -426,9 +434,9 @@ private:
         if (m_ShadowSampling && reflection.FindUniformBlock(23))
             state.descriptors->BindUniformBuffer(23, m_ShadowSampling);
         if (m_CascadeUBO && reflection.FindUniformBlock(0)) state.descriptors->BindUniformBuffer(0, m_CascadeUBO);
-        if (reflection.FindUniformBlock(1)) state.descriptors->BindUniformBuffer(1, m_FrameUBO);
+        if (reflection.FindUniformBlock(1)) state.descriptors->BindUniformBuffer(1, textures.passUniforms ? textures.passUniforms : m_FrameUBO);
         if (reflection.FindUniformBlock(2)) state.descriptors->BindUniformBuffer(2, m_CameraUBO);
-        if (reflection.FindStorageBlock(4)) state.descriptors->BindStorageBuffer(4, m_LocalLights);
+        if (reflection.FindStorageBlock(4)) state.descriptors->BindStorageBuffer(4, textures.passLights ? textures.passLights : m_LocalLights);
         if (reflection.FindStorageBlock(28))
         {
             // A 1x1 texture disables probe lookups. Keep the mandatory
@@ -444,7 +452,7 @@ private:
 		const Textures& textures)
 	{
 		state.descriptors->Reset();
-		BindDeclaredFrameDescriptors(state);
+		BindDeclaredFrameDescriptors(state, textures);
 		if (textures.surfelFeedback && state.shader->GetReflection().FindStorageBlock(28))
 			state.descriptors->BindStorageBuffer(28, textures.surfelFeedback);
 		if (m_GBuffer)
@@ -459,7 +467,9 @@ private:
 			if (image.Type == "samplerCube")
 			{
 				Ref<RHITextureCube> cube = m_DefaultCube;
-				if (image.Name == "u_IBLPrefilter" && textures.iblPrefilter)
+				if (image.Name == "u_SceneSky" && textures.sceneSky)
+					cube = textures.sceneSky;
+				else if (image.Name == "u_IBLPrefilter" && textures.iblPrefilter)
 					cube = textures.iblPrefilter;
 				else if (image.Name == "u_IBLIrradiance" && textures.iblIrradiance)
 					cube = textures.iblIrradiance;

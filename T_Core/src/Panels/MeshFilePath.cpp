@@ -23,6 +23,7 @@ static vector<string> ShaderPaths
 	"res/shaders/SkyBox.shader",
 	"res/shaders/Test.shader",
 	"res/shaders/StoneShader.shader",
+	"res/shaders/Water.shader",
 };
 
 unordered_map<string, Ref<Model>> My_map::m_ModleMap;

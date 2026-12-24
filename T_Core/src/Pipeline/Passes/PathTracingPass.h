@@ -200,7 +200,7 @@ public:
 		ubo.config = glm::uvec4(m_PTScene->GetLightCount(), static_cast<uint32_t>(settings.debugView), m_Width, m_Height);
 		ubo.environment = glm::vec4(settings.environmentColor, settings.environmentIntensity);
 		ubo.params = glm::vec4(settings.fireflyClamp, static_cast<float>(settings.russianRouletteStart),
-			settings.debugDepthRange, 0.0f);
+			settings.debugDepthRange, m_PTScene->HasWater() ? 1.0f : 0.0f);
 		m_FrameUBO->Upload(&ubo, sizeof(ubo));
 
 		// ---- 绑定 ----

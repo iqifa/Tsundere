@@ -29,6 +29,7 @@
 
 #define PT_MATERIAL_DIFFUSE 0u
 #define PT_MATERIAL_METAL   1u
+#define PT_MATERIAL_WATER   2u
 
 #define PT_DEBUG_NONE       0u
 #define PT_DEBUG_NORMAL     1u
@@ -63,17 +64,19 @@ layout(std140, binding = PT_BINDING_FRAME) uniform PerPass_PathTrace
 #endif
 #endif // PT_CUSTOM_FRAME
 
-// 80 字节，std430。
+// 112 字节，std430。
 struct PTMaterial
 {
     vec4  baseColor;    // rgb 线性反照率 / 金属 F0
     vec4  emission;     // rgb = 自发光辐亮度（已乘强度）
     float roughness;    // 感知粗糙度
     float metallic;
-    uint  type;         // reserved (all surfaces use continuous metallic/roughness PBR)
+    uint  type;         // PT_MATERIAL_*
     uint  flags;
     vec4  tilingOffset;
     uvec4 baseColorTexture;
+    vec4  absorptionIOR;
+    vec4  scatteringWave;
 };
 
 layout(std430, binding = PT_BINDING_MATERIALS) readonly buffer PTMaterialBuffer

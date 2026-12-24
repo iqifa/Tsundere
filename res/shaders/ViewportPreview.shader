@@ -16,7 +16,10 @@ layout(binding=0) uniform sampler2D source;
 layout(location=0) out vec4 color;
 void main() {
     ivec2 size = textureSize(source, 0);
-    vec4 value = texelFetch(source, clamp(ivec2(uv * vec2(size)), ivec2(0), size-1), 0);
+    // Conversion crops the overscan guard band without resampling the image.
+    ivec2 pixel = settings.x < 0.0 ? ivec2(gl_FragCoord.xy) + ivec2(settings.yz)
+                                   : ivec2(uv * vec2(size));
+    vec4 value = texelFetch(source, clamp(pixel, ivec2(0), size-1), 0);
     // -1 is a real format conversion: let the attachment quantize/clamp the data.
     int channel = int(settings.x);
     if (channel < 0) { color = value; return; }

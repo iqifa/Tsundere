@@ -95,11 +95,21 @@ try {
         result=draw(post,input,display,{0,0,float(effect),0},{0,1,0,0});
         for(int c=0;c<4;c++) Near(result[c],sample[c],"Neutral post effect",0.003f);
     }
+    // The conversion pass must remove padding without scaling or shifting texels.
+    std::vector<float> padded(12*20*4);
+    for(int y=0;y<20;++y) for(int x=0;x<12;++x) padded[(y*12+x)*4]=float(y*12+x);
+    GLuint overscan=Texture(GL_RGBA32F,12,20,GL_RGBA,padded.data());
+    draw(preview,overscan,display,{-1,2,10,0},{});
+    std::array<float,8*8*4> cropped{};
+    glReadPixels(0,0,8,8,GL_RGBA,GL_FLOAT,cropped.data());
+    for(int y=0;y<8;++y) for(int x=0;x<8;++x)
+        Near(cropped[(y*8+x)*4],float((y+10)*12+x+2),"Overscan crop");
+    glDeleteTextures(1,&overscan);
     GLenum formats[]={GL_RGBA8,GL_R8,GL_R16F,GL_RG16F,GL_RGBA16F,GL_RGBA32F};
     int channels[]={4,1,1,2,4,4};
     for(int f=0;f<6;f++) {
         GLuint storage=Texture(formats[f],8,8,channels[f]==1?GL_RED:channels[f]==2?GL_RG:GL_RGBA);
-        auto stored=draw(preview,input,storage,{-1,0,1,0},{});
+        auto stored=draw(preview,input,storage,{-1,0,0,0},{});
         for(int c=0;c<4;c++) {
             float expected=c<channels[f]?sample[c]:(c==3?1.f:0.f);
             if(f<=1) expected=std::round(std::clamp(expected,0.f,1.f)*255)/255;

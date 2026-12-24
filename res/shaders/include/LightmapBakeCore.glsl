@@ -22,7 +22,7 @@ struct LMWorkTriangle
     vec4 n2;
 };
 
-// 80 bytes (std430). Matches PathTracing::GPUMaterial.
+// 112 bytes (std430). Matches PathTracing::GPUMaterial.
 struct LMMaterial
 {
     vec4  baseColor;
@@ -33,6 +33,8 @@ struct LMMaterial
     uint  flags;
     vec4  tilingOffset;
     uvec4 baseColorTexture;
+    vec4 absorptionIOR;
+    vec4 scatteringWave;
 };
 
 // 64 bytes (std430). Matches LocalLightData / Lighting.glsl Light.

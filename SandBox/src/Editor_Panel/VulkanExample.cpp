@@ -11,6 +11,7 @@
 #include <Pipeline/Passes/TAAPass.h>
 #include <Pipeline/Passes/ShadowDenoisePass.h>
 #include <Pipeline/Passes/SkyboxPass.h>
+#include <Pipeline/Passes/WaterPass.h>
 #include <Pipeline/Passes/PathTracingPass.h>
 #include <Platform/RHI/RHIGpuTimer.h>
 #include <Pipeline/RenderPassRegistry.h>
@@ -702,7 +703,7 @@ void VulkanExampleLayer::OnImGuiRender()
 		m_Benchmark.graphMs = m_GraphTimer ? m_GraphTimer->GetMilliseconds() : -1;
 		m_Benchmark.Draw(m_ClusteredLights, m_GraphDirty, ready, {m_GraphBuiltWidth, m_GraphBuiltHeight},
 			currentcamera ? currentcamera->GetViewFront() : glm::mat4(1),
-			currentcamera ? currentcamera->GetProj() : glm::mat4(1));
+			currentcamera ? m_OverscanProjection * currentcamera->GetProj() : glm::mat4(1));
 	}
 #endif
 }
@@ -850,18 +851,22 @@ void VulkanExampleLayer::ExecuteRenderGraph()
 		frame.ShadowSampling->Upload(&sequence, sizeof(sequence));
 	}
 
-	if (m_GraphDirty
-		|| width != m_GraphBuiltWidth
-		|| height != m_GraphBuiltHeight)
+	const bool renderWater = !pathTracing && m_ViewportOutput <= 1 && WaterPass::HasWater(*m_Context);
+	const auto viewport = WaterPass::GetViewport(width, height, renderWater);
+	if (m_GraphDirty || renderWater != m_RenderWater || viewport.crop != m_ViewportCrop
+		|| viewport.width != m_GraphBuiltWidth || viewport.height != m_GraphBuiltHeight)
 	{
-		BuildRenderGraph(width, height);
+		m_RenderWater = renderWater;
+		m_ViewportCrop = viewport.crop;
+		m_OverscanProjection = viewport.projection;
+		BuildRenderGraph(viewport.width, viewport.height);
 	}
 
 	// Only jitter the camera when displaying TAA-resolved output; pre-TAA debug
 	// previews (GBuffer / Depth / SSAO / GTAO) stay rock-steady for inspection.
 	m_GraphFrameData->CameraJitterEnabled = m_TAAOutputAvailable && (m_ViewportOutput <= 1);
 	m_GraphFrameData->BeginCameraFrame(currentcamera->GetViewFront(),
-		currentcamera->GetProj(), width, height, currentcamera);
+		m_OverscanProjection * currentcamera->GetProj(), viewport.width, viewport.height, currentcamera);
 	m_GraphFrameData->BeginModelFrame(*m_Context);
 	// 整个 RDG 的 GPU 时间（异步时间戳，几帧后可读），用来和 PT dispatch 时间对照
 	if (!m_GraphTimer)
@@ -1116,6 +1121,7 @@ void VulkanExampleLayer::DrawSkyboxSettings()
 
 void VulkanExampleLayer::BuildRenderGraph(uint32_t width, uint32_t height)
 {
+	const uint32_t visibleWidth = m_ViewportCrop.z, visibleHeight = m_ViewportCrop.w;
 	if (m_FinalColorTexture)
 	{
 		RHIImGUIRenderer::ReleaseTexture(m_FinalColorTexture);
@@ -1154,6 +1160,7 @@ void VulkanExampleLayer::BuildRenderGraph(uint32_t width, uint32_t height)
 	auto passes = m_PassManager.GetEnabledPasses(m_GraphFrameData->ShadowTLAS != nullptr);
 	const bool deferred = m_PassManager.IsPassEnabled("Gbuffer") &&
 		m_PassManager.IsPassEnabled("DeferredLight");
+	const char* background = "Skybox.SceneColor";
 	bool skyInserted = false;
 	for (auto& pass : passes)
 	{
@@ -1197,15 +1204,26 @@ void VulkanExampleLayer::BuildRenderGraph(uint32_t width, uint32_t height)
 			forward->SetViewportSize(width, height);
 			m_RenderGraph.AddPass(forward, "Base");
 		}
-		if ((name == "Geometry" || name == "DeferredLight") && m_GraphFrameData->DenoiseShadows())
-			m_RenderGraph.AddPass(CreateRef<ShadowDenoisePass>(m_GraphFrameData), "Base");
+		if (name == "Geometry" || name == "DeferredLight")
+		{
+			if (m_GraphFrameData->DenoiseShadows())
+				m_RenderGraph.AddPass(CreateRef<ShadowDenoisePass>(m_GraphFrameData), "Base");
+			// Trace against the current jittered opaque frame. TAA resolves
+			// the composite before the sky and ordinary transparency.
+			if (m_RenderWater)
+			{
+				auto water = CreateRef<WaterPass>(m_Context, m_GraphFrameData);
+				water->SetViewportSize(width, height);
+				m_RenderGraph.AddPass(water, "Base");
+			}
+		}
 	}
 
 	if (!skyInserted) m_RenderGraph.AddPass(CreateRef<SkyboxPass>(m_GraphFrameData), "Base");
 
 	if (!m_PostProcessShader)
 		m_PostProcessShader = RHIShader::Create("res/shaders/PostProcess.shader");
-	const char* postSource = "Skybox.SceneColor";
+	const char* postSource = background;
 	if (m_PassManager.IsPassEnabled("Transparent"))
 		postSource = "Transparent.SceneColor";
 	// GPU 路径追踪替换光栅结果作为后处理输入（线性 HDR，需要 Tone Mapping 显示）
@@ -1216,10 +1234,10 @@ void VulkanExampleLayer::BuildRenderGraph(uint32_t width, uint32_t height)
 	if (m_PostProcessShader && !m_PostProcessShader->GetReflection().PushConstants.empty())
 		postProcessColor = PostProcess::AddPasses(m_RenderGraph, m_PostProcessShader,
 			width, height, m_PostProcess, deferred,
-			currentcamera->GetProj(), postSource);
+			m_OverscanProjection * currentcamera->GetProj(), postSource);
 
     if (!m_ViewportPreviewShader) m_ViewportPreviewShader = RHIShader::Create("res/shaders/ViewportPreview.shader");
-    const char* previewSources[] = {"", pathTracing ? "PathTrace.SceneColor" : "Skybox.SceneColor",
+    const char* previewSources[] = {"", pathTracing ? "PathTrace.SceneColor" : background,
         "Gbuffer.Normal", "Gbuffer.SceneColor", "Gbuffer.MetallicRoughness",
         deferred ? "ForwardOpaque.Velocity" : "Geometry.Velocity", "Gbuffer.Emissive",
         deferred ? "ForwardOpaque.Depth" : "Geometry.Depth", "SSAO.AO", "GTAO.AO", "SurfelGI.Irradiance",
@@ -1231,12 +1249,12 @@ void VulkanExampleLayer::BuildRenderGraph(uint32_t width, uint32_t height)
         m_ViewportConvertPass = CreateRef<ViewportPreviewPass>("ViewportStorage", m_ViewportPreviewShader,
             std::vector<std::string>{m_ViewportRequestedSource, postProcessColor,
                 pathTracing ? "PathTrace.SceneColor" : "", "Transparent.SceneColor",
-                "Skybox.SceneColor", "TAA.SceneColor", "ForwardOpaque.SceneColor", "Geometry.SceneColor"},
-            PreviewFormatValues[m_ViewportFormat], glm::vec4(-1, 0, 1, 0), width, height);
+                background, "TAA.SceneColor", "ForwardOpaque.SceneColor", "Geometry.SceneColor"},
+            PreviewFormatValues[m_ViewportFormat], glm::vec4(-1, float(m_ViewportCrop.x), float(m_ViewportCrop.y), 0), visibleWidth, visibleHeight);
         m_RenderGraph.AddPass(m_ViewportConvertPass);
         m_RenderGraph.AddPass(CreateRef<ViewportPreviewPass>("ViewportDisplay", m_ViewportPreviewShader,
             std::vector<std::string>{"ViewportStorage.Color"}, Format::RGBA16F,
-            glm::vec4(static_cast<float>(m_ViewportChannel), m_ViewportRange.x, m_ViewportRange.y, 0), width, height));
+            glm::vec4(static_cast<float>(m_ViewportChannel), m_ViewportRange.x, m_ViewportRange.y, 0), visibleWidth, visibleHeight));
     }
 
 	m_RenderGraph.Compile();
@@ -1250,7 +1268,7 @@ void VulkanExampleLayer::BuildRenderGraph(uint32_t width, uint32_t height)
 	if (m_GraphFinalColor.id == InvalidResourceId)
 		m_GraphFinalColor = m_RenderGraph.GetTextureByName("Transparent.SceneColor");
 	if (m_GraphFinalColor.id == InvalidResourceId)
-		m_GraphFinalColor = m_RenderGraph.GetTextureByName("Skybox.SceneColor");
+		m_GraphFinalColor = m_RenderGraph.GetTextureByName(background);
 	if (m_GraphFinalColor.id == InvalidResourceId)
 		m_GraphFinalColor = taaColor;
 	if (m_GraphFinalColor.id == InvalidResourceId)

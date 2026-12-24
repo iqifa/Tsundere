@@ -10,14 +10,9 @@ struct OpaqueSceneInputs
 	RGTextureHandle color;
 	RGTextureHandle depth;
 	RGTextureHandle velocity;
+	Format colorFormat = Format::RGBA8_UNORM;
 
-	Format ColorFormat() const
-	{
-		return colorName && (std::strcmp(colorName, "ShadowDenoise.SceneColor") == 0 ||
-			std::strcmp(colorName, "ForwardOpaque.SceneColor") == 0 ||
-			std::strcmp(colorName, "DeferredLight.Light") == 0)
-			? Format::RGBA16F : Format::RGBA8_UNORM;
-	}
+	Format ColorFormat() const { return colorFormat; }
 
 	bool IsValid() const
 	{
@@ -28,19 +23,28 @@ struct OpaqueSceneInputs
 
 inline OpaqueSceneInputs ReadOpaqueSceneInputs(RenderGraphBuilder& builder)
 {
+	// Water and shadow denoising replace color only. Keep the opaque
+	// depth/velocity pair, without also adding a read of the original color.
+	RGTextureHandle composite;
+	const char* compositeName = nullptr;
+	for (const char* name : { "Water.SceneColor", "ShadowDenoise.SceneColor" })
+	{
+		composite = builder.ReadTexture(name);
+		if (composite.id != InvalidResourceId)
+		{
+			compositeName = name;
+			break;
+		}
+	}
 	const auto read = [&](const char* color, const char* depth, const char* velocity)
 	{
-		return OpaqueSceneInputs{ color, depth, builder.ReadTexture(color),
+		const auto sceneColor = compositeName ? composite : builder.ReadTexture(color);
+		OpaqueSceneInputs inputs{ compositeName ? compositeName : color, depth, sceneColor,
 			builder.ReadTexture(depth), builder.ReadTexture(velocity) };
+		if (inputs.IsValid())
+			inputs.colorFormat = builder.GetTextureDesc(sceneColor).format;
+		return inputs;
 	};
-	const auto filtered = builder.ReadTexture("ShadowDenoise.SceneColor");
-	if (filtered.id != InvalidResourceId)
-	{
-		const bool mixed = builder.ReadTexture("ForwardOpaque.Depth").id != InvalidResourceId;
-		const char* depth = mixed ? "ForwardOpaque.Depth" : "Geometry.Depth";
-		return { "ShadowDenoise.SceneColor", depth, filtered, builder.ReadTexture(depth),
-			builder.ReadTexture(mixed ? "ForwardOpaque.Velocity" : "Geometry.Velocity") };
-	}
 	const auto mixed = read("ForwardOpaque.SceneColor", "ForwardOpaque.Depth", "ForwardOpaque.Velocity");
 	if (mixed.IsValid())
 		return mixed;

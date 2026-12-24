@@ -51,6 +51,7 @@ struct ShaderFragmentOutput
 struct ShaderReflection
 { 
     bool Transparent = false;
+    bool Water = false;
     MaterialRenderPass RenderPass = MaterialRenderPass::Legacy;
     DeferredShadingModel ShadingModel = DeferredShadingModel::DefaultLit;
     std::vector<ShaderFragmentOutput> FragmentOutputs;
@@ -94,5 +95,6 @@ private:
 
 inline bool IsSceneTexture(const std::string& name)
 {
-    return name == "u_OpaqueColor" || name == "u_OpaqueDepth" || name == "u_SurfelProbes";
+    return name == "u_OpaqueColor" || name == "u_OpaqueDepth" || name == "u_SurfelProbes" ||
+        name == "u_SceneSky";
 }

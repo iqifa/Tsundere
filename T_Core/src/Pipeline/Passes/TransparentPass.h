@@ -1,9 +1,7 @@
 #pragma once
 
 #include "Pipeline/Passes/ForwardMeshRenderer.h"
-#include "Pipeline/Passes/OpaqueSceneInputs.h"
 #include "Pipeline/RenderPassRegistry.h"
-#include <cstring>
 
 class TransparentPass : public RenderGraphPass
 {
@@ -34,37 +32,48 @@ public:
 	void Setup(RenderGraphBuilder& builder) override
 	{
 		m_SceneColor = {};
-		m_Probes = builder.ReadTexture("SurfelGI.Probes");
-		m_ProbeUsage = builder.ReadBuffer("SurfelGI.ProbeUsage");
-		if (m_ProbeUsage.id != InvalidResourceId)
-			builder.WriteBuffer(m_ProbeUsage);
-		m_BaseColor = builder.ReadTexture("TAA.SceneColor");
-		m_StableProjection = m_BaseColor.id != InvalidResourceId;
-		if (m_StableProjection)
+		if (!IsWaterPass())
 		{
-			builder.ReadTexture("TAA.SceneColor", RGAccess::CopySrc);
+			m_Probes = builder.ReadTexture("SurfelGI.Probes");
+			m_ProbeUsage = builder.ReadBuffer("SurfelGI.ProbeUsage");
+			if (m_ProbeUsage.id != InvalidResourceId)
+				builder.WriteBuffer(m_ProbeUsage);
+			m_ShadowMap = builder.ReadTexture("ShadowMap.Depth");
+		}
+		// ReadTexture records a dependency. Stop at the first available composite.
+		m_BaseColor = {};
+		for (const char* name : {"Skybox.SceneColor", "TAA.SceneColor", "Water.SceneColor",
+			"ShadowDenoise.SceneColor", "ForwardOpaque.SceneColor", "DeferredLight.Light", "Geometry.SceneColor"})
+		{
+			m_BaseColor = builder.ReadTexture(name, RGAccess::CopySrc);
+			if (m_BaseColor.id == InvalidResourceId)
+				continue;
+			builder.ReadTexture(name, RGAccess::ReadSRV);
+			break;
+		}
+		if (m_BaseColor.id == InvalidResourceId)
+			return;
+
+		m_OpaqueDepth = {};
+		if (!IsWaterPass())
 			m_OpaqueDepth = builder.ReadTexture("TAA.Depth", RGAccess::CopySrc);
-			if (m_OpaqueDepth.id == InvalidResourceId)
-				return;
-		}
-		else
+		m_StableProjection = m_OpaqueDepth.id != InvalidResourceId;
+		for (const char* name : {"ForwardOpaque.Depth", "Gbuffer.Depth", "Geometry.Depth"})
 		{
-			const auto opaque = ReadOpaqueSceneInputs(builder);
-			if (!opaque.IsValid())
-				return;
-			m_BaseColor = builder.ReadTexture(opaque.colorName, RGAccess::CopySrc);
-			m_OpaqueDepth = builder.ReadTexture(opaque.depthName, RGAccess::CopySrc);
+			if (m_OpaqueDepth.id != InvalidResourceId)
+				break;
+			m_OpaqueDepth = builder.ReadTexture(name, RGAccess::CopySrc);
 		}
-        const auto skyColor = builder.ReadTexture("Skybox.SceneColor");
-        builder.ReadTexture("Skybox.SceneColor", RGAccess::CopySrc);
-		if (skyColor.id != InvalidResourceId) m_BaseColor = skyColor;
-		m_ShadowMap = builder.ReadTexture("ShadowMap.Depth");
+		if (m_OpaqueDepth.id == InvalidResourceId)
+			return;
 
 		RDGTextureDesc color;
 		color.width = m_Width;
 		color.height = m_Height;
 		color.format = builder.GetTextureDesc(m_BaseColor).format;
 		color.usage = TextureUsage::ColorAttachment | TextureUsage::Sampled | TextureUsage::TransferDst;
+		if (IsWaterPass())
+			color.usage = color.usage | TextureUsage::TransferSrc;
 
 		PipelineDesc pipeDesc;
 		pipeDesc.cullMode = CullMode::Back;
@@ -102,7 +111,7 @@ public:
 			return;
 		auto& cmd = context.GetCmd();
 		m_MeshRenderer.PrepareDefaultCube(cmd);
-		if (currentcamera && currentcamera->skybox && currentcamera->skybox->m_Cmp && m_FrameData)
+		if (!IsWaterPass() && currentcamera && currentcamera->skybox && currentcamera->skybox->m_Cmp && m_FrameData)
 		{
 			if (m_FrameData->IBL.BakeIfNeeded(cmd, currentcamera->skybox->m_Cmp))
 				currentcamera->skybox->m_IBLMaps = m_FrameData->IBL.GetMaps();
@@ -130,7 +139,8 @@ public:
 			[&](const Ref<RHIMesh>& mesh, const Ref<Engine::Material>& material,
 				const glm::mat4& model, const glm::mat4& previous)
 			{
-				if (material->GetShader()->GetReflection().Transparent)
+				const auto& shader = material->GetShader()->GetReflection();
+				if (shader.Transparent && shader.Water == IsWaterPass())
 					items.push_back({ mesh, material, model, previous, -(view * model[3]).z });
 			});
 		if (items.empty())
@@ -157,10 +167,18 @@ public:
 			textures.surfelProbes = context.GetTexture(m_Probes);
 			textures.surfelFeedback = m_FrameData->SurfelProbeFeedback;
 		}
-		m_MeshRenderer.UploadFrame(*m_Scene, *m_FrameData, textures.shadow, m_StableProjection);
+		PreparePassResources(*m_Scene, textures);
+		if (textures.passUniforms)
+			m_MeshRenderer.UploadCamera(*m_FrameData, m_StableProjection);
+		else
+			m_MeshRenderer.UploadFrame(*m_Scene, *m_FrameData, textures.shadow, m_StableProjection);
 		for (const auto& item : items)
 			m_MeshRenderer.Draw(cmd, *item.mesh, item.material, item.model, item.previous, textures);
 	}
+
+protected:
+	virtual bool IsWaterPass() const { return false; }
+	virtual void PreparePassResources(const Scene&, ForwardMeshRenderer::Textures&) {}
 
 private:
 	Ref<Scene> m_Scene;

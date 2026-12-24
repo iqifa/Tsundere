@@ -138,7 +138,7 @@ void main()
     ivec2 size = textureSize(u_DepthTex, 0);
     // Keep ordinary subpixel jitter on the output grid. If the input shifts
     // by a whole texel, move color, depth and velocity together so post-TAA
-    // transparent receivers test the same silhouette they refract.
+    // transparency tests the same silhouette as the resolved color.
     ivec2 offset = ivec2(floor(u_CurrentJitter * vec2(size) + 0.5));
     ivec2 pixel = clamp(ivec2(gl_FragCoord.xy) + offset, ivec2(0), size - 1);
     gl_FragDepth = texelFetch(u_DepthTex, pixel, 0).r;
@@ -147,7 +147,9 @@ void main()
     ivec2 closestPixel = GetClosestSurfacePixel(pixel, size, closestDepth);
     vec4 currentColor = texelFetch(u_CurrentColor, pixel, 0);
 
-    if (closestDepth >= 1.0 || u_HistoryValid == 0)
+    // Water contributes coverage without writing opaque depth. Resolve it
+    // even over an empty background, leaving uncovered sky for SkyboxPass.
+    if (u_HistoryValid == 0 || (closestDepth >= 1.0 && currentColor.a <= 0.0))
     {
         o_Color = currentColor;
         return;
@@ -156,7 +158,7 @@ void main()
     // Use the exact unjittered motion vector written by Geometry/GBuffer pass.
     // Avoid depth-reprojection fallback when velocity is zero, which introduces
     // subpixel jitter mismatch on static silhouettes.
-    vec2 velocity = texelFetch(u_VelocityTex, closestPixel, 0).rg;
+    vec2 velocity = closestDepth < 1.0 ? texelFetch(u_VelocityTex, closestPixel, 0).rg : vec2(0.0);
     vec2 historyUV = v_TexCoord - velocity;
 
     if (historyUV.x < 0.0 || historyUV.x > 1.0 || historyUV.y < 0.0 || historyUV.y > 1.0)
