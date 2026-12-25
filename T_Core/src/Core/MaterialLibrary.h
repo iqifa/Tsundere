@@ -32,6 +32,14 @@ public:
 	// Remove material from cache
 	static void Remove(const std::string& filepath);
 
+	// Rename a material asset file (.tmat + .meta) on disk to match newName,
+	// update m_Name / m_AssetPath / cache, and resync AssetDatabase.
+	static bool RenameAsset(const Ref<Material>& material, const std::string& newName, std::string& error);
+
+	// Update MaterialLibrary cache, live Material instances, and (for unloaded .tmat files)
+	// the on-disk Name: field after an asset file or folder was renamed on disk.
+	static void OnAssetRenamed(const std::string& oldPath, const std::string& newPath, bool isDirectory);
+
 	// Clear all cached materials
 	static void Clear();
 

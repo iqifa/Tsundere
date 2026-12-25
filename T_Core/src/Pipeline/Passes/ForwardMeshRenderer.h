@@ -140,7 +140,7 @@ public:
 				continue;
 			lightDir = Component::LightDirection(transform);
 			lightColor = dl.Color * dl.Intensity;
-			ambientStrength = dl.Ambient;
+			ambientStrength = frameData.RasterDirectOnly ? 0.f : dl.Ambient;
 			break;
 		}
 
@@ -148,7 +148,7 @@ public:
 		fubo.lightDir = glm::vec4(lightDir, 0.0f);
 		fubo.lightColor = glm::vec4(lightColor, 0.0f);
 		fubo.ambientStrength = ambientStrength;
-		const bool iblReady = frameData.IBLEnabled && frameData.IBL.IsBaked();
+		const bool iblReady = !frameData.RasterDirectOnly && frameData.IBLEnabled && frameData.IBL.IsBaked();
 		const auto& iblMaps = frameData.IBL.GetMaps();
 		fubo.iblIntensity = iblReady ? frameData.IBLIntensity : 0.0f;
 		fubo.iblMaxLod = iblReady && iblMaps.prefilteredMipLevels > 0

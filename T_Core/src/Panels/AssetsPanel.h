@@ -19,13 +19,14 @@ class T_API AssetsPanel : public Engine::Layer
 {
 public:
 	AssetsPanel(const std::string& name = "Assets");
-	~AssetsPanel() override = default;
+	~AssetsPanel() override;
 
 	void OnImGuiRender() override;
 
 	std::function<void(const std::string&)> OnOpenScene;
 	const fs::path& GetRootDirectory() const { return m_RootDirectory; }
 	void Refresh() { RefreshCurrentDirectory(); SyncRegistry(); }
+	static void RefreshActive();
 
 	// Set the root directory to browse (default: "Assets/")
 	void SetRootDirectory(const std::string& path);
@@ -70,11 +71,33 @@ private:
 	std::array<std::string, 6> m_CubemapFaces;
 	char m_CubemapName[128] = "Skybox";
 	std::string m_CubemapError;
+
+	void BeginRename(const fs::path& targetPath);
+	void DrawRenamePopup();
+	bool m_OpenRenamePopup = false;
+	std::string m_RenameTargetPath;
+	std::string m_RenameExtension;
+	bool m_RenameIsDirectory = false;
+	char m_RenameBuffer[256] = {};
+	std::string m_RenameError;
+
+	void BeginNewFolder(const fs::path& parentDir);
+	void DrawNewFolderPopup();
+	bool CreateFolder(const fs::path& parentDir, const std::string& folderName, std::string& error);
+	bool m_OpenNewFolderPopup = false;
+	fs::path m_NewFolderParent;
+	char m_NewFolderBuffer[256] = {};
+	std::string m_NewFolderError;
+
+	std::string m_PendingDeletePath;
+
 	void CreateMaterialAsset();
 	void CreateSceneAsset();
 	void DeleteAsset(const std::string& path);
-	void RenameAsset(const std::string& oldPath, const std::string& newName);
+	bool RenameAsset(const std::string& oldPath, const std::string& newName, std::string& error);
 	void OpenAsset(const AssetEntry& entry);
+
+	static AssetsPanel*& Instance();
 
 	fs::path m_RootDirectory;
 	fs::path m_CurrentDirectory;

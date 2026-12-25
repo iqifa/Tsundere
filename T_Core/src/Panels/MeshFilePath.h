@@ -25,6 +25,7 @@ public:
 
 	static void AddModelPath(const std::string& path);
 	static void RemoveModelPath(const std::string& path);
+	static void OnAssetRenamed(const std::string& oldPath, const std::string& newPath, bool isDirectory);
 
 	static const std::vector<std::string>& GetShaderPaths();
 	static const std::vector<std::string>& GetModelPaths();

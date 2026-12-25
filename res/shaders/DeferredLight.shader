@@ -81,7 +81,7 @@ void main()
         return;
     }
 
-    Surface surf = MakePBRSurface(worldPos, g.normal, u_ViewPos.xyz - worldPos, g.baseColor, g.metallic);
+    Surface surf = MakeDeferredSurface(worldPos, g, u_ViewPos.xyz, depth, u_InvViewProjNoTrans);
     float screenAO = texture(u_SSAO, v_TexCoord).r;
     float combinedAO = g.ao * screenAO;
     vec3 aoFactor = u_Ambient.w > 0.5 ? GTAOMultiBounce(combinedAO, g.baseColor) : vec3(combinedAO);

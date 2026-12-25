@@ -134,7 +134,7 @@ public:
 		m_FrameData->HasDirectionalShadowMap = false;
 		m_FrameData->HasShadowMap = m_FrameData->HasLocalShadowMap;
 		if (!m_Scene || !m_ScenePipeline || !m_ShdowPassDescriptSet) return;
-		if (!currentcamera || !(currentcamera->getNear() < m_ShadowDistance)) return;
+		if (!currentcamera) return;
 
 		glm::vec3 sunDirection(0.f);
 		for (auto [id, transform, light] : m_Scene->m_Registry.view<const Component::Transform, const Component::Light>().each())
@@ -152,9 +152,9 @@ public:
 		const float invAtlasSize = 1.0f / static_cast<float>(m_ShadowSize);
 
 		auto& csm = m_FrameData->DirectionalCascades;
-		csm = DirectionalCSM::Fit(m_FrameData->Camera.View, m_FrameData->Camera.Projection,
-			currentcamera->getNear(), glm::min(currentcamera->getFar(), m_ShadowDistance),
-			sunDirection, tileSize, m_CasterMargin);
+		csm = DirectionalCSM::FitCamera(m_FrameData->Camera.View, m_FrameData->Camera.Projection,
+			currentcamera->getNear(), currentcamera->getFar(), sunDirection, tileSize,
+			m_FrameData->CSMMaxDistance);
 		if (csm.farDepth.w <= 0.0f)
 		{
 			m_FrameData->ShadowedDirectional = entt::null;
@@ -252,8 +252,6 @@ public:
 	uint32_t m_Width = 1920;
 	uint32_t m_Height = 1080;
 	uint32_t m_ShadowSize = 2048;
-	float m_ShadowDistance = 50.0f;
-	float m_CasterMargin = 40.0f;
 };
 REGISTER_RENDER_PASS(ShadowMapPass, "ShadowMap", "Base", 10, true)
 

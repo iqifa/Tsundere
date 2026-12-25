@@ -33,6 +33,8 @@ public:
 			Instance()->Show(path);
 	}
 
+	T_API static void OnAssetRenamed(const std::string& oldPath, const std::string& newPath, bool isDirectory);
+
 	void OnImGuiRender() override;
 
 private:

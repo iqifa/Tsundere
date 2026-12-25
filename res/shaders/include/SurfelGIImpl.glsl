@@ -84,7 +84,7 @@ layout(std430, binding = 24) buffer Indirect
 {
     uvec4 u_GridArgs, u_GridBlockArgs, u_RayArgs, u_DenseArgs, u_ActiveArgs;
 };
-layout(std430, binding = 34) writeonly buffer DiskStats { uvec4 u_DiskStats; };
+layout(std430, binding = 34) writeonly buffer DiskStats { uvec4 u_DiskStats; uvec4 u_RayStats; };
 
 uint SurfelThreadIndex()
 {
@@ -107,6 +107,11 @@ layout(std430, binding = 8) buffer Work
     // Propagate the original screen timestamp, never refresh it in a bounce cycle.
     uint u_Reach[2 * CAPACITY];
 };
+
+uint ActiveRayBudget()
+{
+    return min(u_TotalRequested, u_Config.w);
+}
 #ifndef TS_SURFEL_SCREEN
 #ifdef TS_SURFEL_RGBA_DEPTH
 layout(binding = 15, rgba16f) uniform image2D u_DepthAtlas;
@@ -459,7 +464,10 @@ ivec2 DepthOrigin(uint id)
 #ifndef TS_SURFEL_SCREEN
 void ResetDepth(uint id, float radius)
 {
-    u_DepthScale[id] = exp2(ceil(log2(2.0 * radius)));
+    float scale = exp2(ceil(log2(2.0 * radius)));
+    if (scale < 2.0 * radius)
+        scale *= 2.0;
+    u_DepthScale[id] = scale;
     for (uint bin = 0u; bin < DEPTH_TEXELS; ++bin)
         imageStore(u_DepthAtlas, DepthOrigin(id) + ivec2(bin & 3u, bin >> 2u), vec4(1));
 }
@@ -833,7 +841,7 @@ void SaveBounceSeed(PTHit hit, vec3 n)
     if (pc.stage.x != 10u || u_ActiveArgs.w >= CAPACITY - SCREEN_RESERVE)
         return;
     uint ray = SurfelThreadIndex();
-    uint stride = max(64u, (u_Config.w + BOUNCE_SEEDS - 1u) / BOUNCE_SEEDS);
+    uint stride = max(64u, (max(ActiveRayBudget(), 1u) + BOUNCE_SEEDS - 1u) / BOUNCE_SEEDS);
     uint slot = ray / stride;
     if (ray % stride != PT_Pcg(slot ^ u_Frame.x) % stride)
         return;
@@ -1019,21 +1027,27 @@ void Request(uint id)
     uint sinceTrace = u_Frame.x - max(s.state.w, s.state.x);
     uint sinceScreen = u_Frame.x - u_LastScreen[id];
 
-    // These weights are normalized to the same global budget by AllocateRays.
+    // Requested ray counts are capped to the global budget in AllocateRays.
+    // Converged surfels drop to 0/1 heartbeat rays so GPU trace work scales down.
     uint request = 1u;
-    if (sinceUsed > 8u)
+    if ((u_Geometry.w & 8u) != 0u)
+        request = sinceUsed <= 32u ? 24u : 4u;
+    else if (sinceUsed > 32u)
     {
-        if (sinceTrace <= 12u)
+        if (s.shortMean.a < 0.25 && sinceTrace <= 12u)
             return;
     }
-    else if ((u_Geometry.w & 8u) != 0u)
-        request = 24u;
     else
     {
-        // Blend into noise-driven sampling as actual observations accumulate.
-        float change = max(s.shortMean.a, RelativeNoise(s));
-        float adaptive = 1.0 + floor(23.0 * smoothstep(0.05, 1.8, change));
-        float confidence = smoothstep(1.0, 8.0, float(s.state.z));
+        // Measure remaining Monte Carlo error of the accumulated mean rather
+        // than single-ray hemisphere variance, while keeping temporal MSME
+        // inconsistency responsive to dynamic lighting or occluder changes.
+        float samples = max(1.0, float(s.state.z));
+        float standardError = RelativeNoise(s) * inversesqrt(samples);
+        float inconsistency = max(0.0, s.shortMean.a - 0.25);
+        float change = max(inconsistency, standardError);
+        float adaptive = 1.0 + floor(23.0 * smoothstep(0.05, 0.75, change));
+        float confidence = smoothstep(4.0, 32.0, samples);
         const float initial = 16.0;
         float demand = mix(initial, adaptive, confidence);
 
@@ -1047,13 +1061,29 @@ void Request(uint id)
             demand = mix(demand, refresh ? 96.0 : 72.0, OffscreenWeight(s.positionRadius) * remaining);
         }
 
-        // At low budgets a disk without any samples cannot earn screen
-        // feedback in Gather. Increase its priority until the first trace.
-        if (s.state.w == 0u)
-            demand = max(demand, min(72.0, initial * float(sinceTrace + 1u)));
-        else if (sinceScreen <= 2u && sinceTrace > 3u)
-            demand = max(demand, min(72.0, 12.0 * float(sinceTrace - 3u)));
-        request = max(1u, uint(round(demand)));
+        // Well-converged, stationary surfels rest on alternating frames and send
+        // a staggered single-ray heartbeat to detect dynamic shadows/bounces.
+        bool converged = s.state.w != 0u && s.state.z >= 64u &&
+                         standardError < 0.06 && s.shortMean.a < 0.25 &&
+                         !refresh && !prewarm;
+        if (converged)
+        {
+            const uint heartbeatInterval = 2u;
+            if (sinceTrace < heartbeatInterval &&
+                (sinceTrace == 0u || ((u_Frame.x + id) & (heartbeatInterval - 1u)) != 0u))
+                return;
+            request = sinceTrace >= 6u ? min(16u, sinceTrace - 4u) : 1u;
+        }
+        else
+        {
+            // At low budgets a disk without any samples cannot earn screen
+            // feedback in Gather. Increase its priority until the first trace.
+            if (s.state.w == 0u)
+                demand = max(demand, min(72.0, initial * float(sinceTrace + 1u)));
+            else if (sinceScreen <= 2u && sinceTrace > 3u)
+                demand = max(demand, min(72.0, 12.0 * float(sinceTrace - 3u)));
+            request = max(1u, uint(round(demand)));
+        }
     }
     u_Requests[id] = uvec2(atomicAdd(u_TotalRequested, request), request);
 }
@@ -1064,8 +1094,9 @@ void AllocateRays(uint id)
     uvec2 request = u_Requests[id];
     if (request.y == 0u)
         return;
-    uint first = SurfelRayPrefix(request.x, u_TotalRequested, u_Config.w);
-    uint end = SurfelRayPrefix(request.x + request.y, u_TotalRequested, u_Config.w);
+    uint budget = ActiveRayBudget();
+    uint first = SurfelRayPrefix(request.x, u_TotalRequested, budget);
+    uint end = SurfelRayPrefix(request.x + request.y, u_TotalRequested, budget);
     u_Requests[id] = uvec2(first, end - first);
     for (uint i = first; i < end; ++i)
         u_RayOwners[i] = id;
@@ -1640,7 +1671,7 @@ void main()
         SpawnBounceSeed(index);
     else if (stage == 30u)
         TraceProbe(index);
-    else if (index < u_Config.w)
+    else if (index < ActiveRayBudget())
         TraceSortedRay(index);
 #elif defined(TS_SURFEL_SCREEN)
     if (stage == 27u)
@@ -1804,8 +1835,10 @@ void main()
             uint previous = u_Frame.y != 0u ? 0u : u_RayArgs.w;
             uint kept = CAPACITY - u_FreeCount - u_GridBlockArgs.w;
             uint created = min(u_SpawnCount, u_FreeCount);
+            uint activeRays = ActiveRayBudget();
             u_DiskStats = uvec4(created, previous - kept, kept, u_SpawnCount - created);
-            u_RayArgs = uvec4(u_TotalRequested == 0u ? 0u : (u_Config.w + 63u) / 64u, 1, 1, kept + created);
+            u_RayStats = uvec4(activeRays, u_TotalRequested, u_Config.w, 0u);
+            u_RayArgs = uvec4((activeRays + 63u) / 64u, 1, 1, kept + created);
         }
     }
     else if (stage == 4u)
@@ -1820,7 +1853,7 @@ void main()
         Integrate(index);
     else if (stage == 17u)
         FilterAndAccumulate(index);
-    else if (index < u_Config.w)
+    else if (index < ActiveRayBudget())
     {
         if (stage == 6u)
             CountBin(index);

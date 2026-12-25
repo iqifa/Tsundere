@@ -133,6 +133,27 @@ void TextureLibiary::Remove(const std::string& path)
 	g_Textures.erase(path);
 }
 
+void TextureLibiary::OnAssetRenamed(const std::string& oldPath, const std::string& newPath, bool isDirectory)
+{
+	std::unique_lock lock(g_Mutex);
+	std::vector<std::pair<std::string, Ref<RHITexture2D>>> remapped;
+	for (auto it = g_Textures.begin(); it != g_Textures.end(); )
+	{
+		std::string key = it->first;
+		if (Engine::AssetDatabase::RemapPath(key, oldPath, newPath, isDirectory))
+		{
+			remapped.emplace_back(std::move(key), std::move(it->second));
+			it = g_Textures.erase(it);
+		}
+		else
+		{
+			++it;
+		}
+	}
+	for (auto& [key, tex] : remapped)
+		g_Textures[key] = std::move(tex);
+}
+
 void TextureLibiary::Clear()
 {
 	std::unique_lock lock(g_Mutex);

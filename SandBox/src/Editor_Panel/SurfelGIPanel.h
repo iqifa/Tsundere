@@ -3,7 +3,6 @@
 #include <Panels/ImGuiTheme.h>
 #include <imgui/imgui.h>
 #include <algorithm>
-#include <array>
 #include <cstdio>
 
 // The pass manager, viewport preview and the dedicated window share these controls.
@@ -30,26 +29,6 @@ struct SurfelGIPanel
     } settings;
 
     bool open = false;
-
-    void Record(const SurfelGIPass* active)
-    {
-        // Record once per rendered frame, even when the window is closed.
-        const Stats s = active ? active->GetDiskStats() : Stats{};
-        if (!s.Live() && !s.removed)
-        {
-            if (next || peak)
-                rejected.fill(0.0f);
-            next = peak = 0;
-            return;
-        }
-        const auto expired = uint32_t(rejected[next]);
-        rejected[next] = float(s.rejected);
-        next = (next + 1) % HistorySize;
-        if (s.rejected >= peak)
-            peak = s.rejected;
-        else if (expired == peak)
-            peak = uint32_t(*std::max_element(rejected.begin(), rejected.end()));
-    }
 
     void DrawCount(const SurfelGIPass& pass)
     {
@@ -127,9 +106,6 @@ struct SurfelGIPanel
     }
 
 private:
-    static constexpr int HistorySize = 120;
-    std::array<float, HistorySize> rejected{};
-    uint32_t next = 0, peak = 0;
     Disks edit;
 
     void DrawFootprint(uint32_t width, uint32_t height)
@@ -165,24 +141,23 @@ private:
     void DrawPool(Stats s) const
     {
         const bool light = Engine::ImGuiTheme::IsCurrentThemeLight();
-        const ImVec4 amber = light ? ImVec4(0.65f, 0.35f, 0.0f, 1) : ImVec4(0.96f, 0.68f, 0.22f, 1);
         char usage[64];
         const float fraction = PoolFraction(s.Live());
         std::snprintf(usage, sizeof(usage), "Disk pool    %u / %u  (%.2f%%)", s.Live(), SurfelGIPass::Capacity, fraction * 100);
         ImGui::SeparatorText(usage);
         ImGui::ProgressBar(fraction, ImVec2(-1, ImGui::GetFontSize() * 0.55f), "");
         ImGui::SetItemTooltip("Live disks after recycling, including off-screen disks.");
-        const float width = ImGui::GetContentRegionAvail().x;
-        ImGui::TextColored(s.rejected ? amber : ImGui::GetStyleColorVec4(ImGuiCol_Text),
-                           "Unfilled requests  %u / %u", s.rejected, s.created + s.rejected);
-        ImGui::SetItemTooltip("Disk requests without a free slot. Later recycling can leave slots free at frame end.");
-        if (width >= ImGui::CalcTextSize("Unfilled requests  00000 / 00000    Peak (120 frames)  00000").x)
-            ImGui::SameLine();
-        ImGui::Text("Peak (%d frames)  %u", HistorySize, peak);
-        ImGui::PushStyleColor(ImGuiCol_PlotHistogram, amber);
-        ImGui::PlotHistogram("##unfilled", rejected.data(), HistorySize, int(next), nullptr, 0.0f,
-                             float(std::max(1u, peak)), ImVec2(-1, ImGui::GetFontSize() * 2));
-        ImGui::PopStyleColor();
+        if (s.rayBudget > 0)
+        {
+            char rayUsage[96];
+            const float rayFrac = float(s.activeRays) / float(s.rayBudget);
+            std::snprintf(rayUsage, sizeof(rayUsage), "Active rays  %u / %u  (%.1f%%, req %u)",
+                          s.activeRays, s.rayBudget, rayFrac * 100.0f, s.requestedRays);
+            ImGui::TextUnformatted(rayUsage);
+            ImGui::ProgressBar(rayFrac, ImVec2(-1, ImGui::GetFontSize() * 0.45f), "");
+            ImGui::SetItemTooltip("Rays actually traced last frame versus the configured per-frame budget.\n"
+                                  "Drops automatically toward 0/1 heartbeat rays per disk once lighting stabilizes.");
+        }
 
         ImGui::SeparatorText("Disk changes");
         struct Category { const char* label; uint32_t count; ImVec4 color; };

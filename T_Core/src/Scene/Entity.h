@@ -33,45 +33,12 @@ public:
 		GetComponent<Parent>().ChangeParent(parentID);
 	}
 
-	void addchildwithchangeparent(entt::entity childID)
-	{
-		addchild(childID);
-		//auto& prepar = m_Scene->m_Registry.get<Parent>(childID);
-		auto& prepar = Entity{ m_Scene,childID }.GetComponent<Parent>();
-		if (prepar.parent == null)
-			Entity{ m_Scene,childID }.RemoveComponent<Top>();
-		else {
-			//auto& children= m_Scene->m_Registry.get<Child>(prepar.parent);
-			auto& children = Entity{ m_Scene,prepar.parent }.GetComponent<Child>();
-			children.removeChild(childID);
-		}
-		prepar.ChangeParent(m_EntityHandle);
-		SceneChanges::NotifyActivation();   // 父链变了：子树的启用状态可能随之改变
-	}
-	void setparenwithdelself(entt::entity parentID)
-	{
-		auto& prepar = GetComponent<Parent>();
+	bool IsDescendantOf(entt::entity potentialAncestor) const;
+	bool CanReparentTo(entt::entity newParent) const;
+	bool SetParent(entt::entity parentID);
 
-		if (parentID == prepar.parent)
-			return;
-
-		if (prepar.parent == null)
-		{
-			RemoveComponent<Top>();
-		}
-		else {
-			Entity{ m_Scene,prepar.parent }.GetComponent<Child>().removeChild(m_EntityHandle);
-			if (parentID == null)
-			{
-				AddComponent<Top>();
-			}
-			else {
-				Entity{ m_Scene,parentID }.GetComponent<Child>().addChild(m_EntityHandle);
-			}
-		}
-		prepar.ChangeParent(parentID);
-		SceneChanges::NotifyActivation();
-	}
+	void addchildwithchangeparent(entt::entity childID);
+	void setparenwithdelself(entt::entity parentID);
 
 	void Draw() {}
 

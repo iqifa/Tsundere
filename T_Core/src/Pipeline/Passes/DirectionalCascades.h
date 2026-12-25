@@ -47,7 +47,9 @@ namespace DirectionalCSM
         for (uint32_t i = 0; i < Count; ++i)
         {
             const float t = float(i + 1) / Count;
-            const float end = glm::mix(glm::mix(nearPlane, farPlane, t),
+            // Concentrate the first splits near the eye on long view ranges.
+            const float distribution = glm::mix(t, t*t*t, glm::smoothstep(50.f, 500.f, farPlane));
+            const float end = glm::mix(glm::mix(nearPlane, farPlane, distribution),
                 nearPlane * std::pow(farPlane / nearPlane, t), 0.65f);
             const float previous = i ? result.farDepth[i - 1] : nearPlane;
             const float start = i ? result.blendStart[i - 1] : nearPlane;
@@ -73,5 +75,13 @@ namespace DirectionalCSM
                 2.f * radius + casterMargin) * lightView;
         }
         return result;
+    }
+
+    inline Uniforms FitCamera(const glm::mat4& view, const glm::mat4& projection,
+        float nearPlane, float farPlane, glm::vec3 direction, uint32_t tileSize, float maxDistance)
+    {
+        const float end = maxDistance > nearPlane ? glm::min(maxDistance, farPlane) : farPlane;
+        // A nearby receiver can be shaded by a roof far outside its camera slice.
+        return Fit(view, projection, nearPlane, end, direction, tileSize, glm::max(40.f, farPlane));
     }
 }

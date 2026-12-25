@@ -25,7 +25,7 @@ static void TestShadows(RHIContext& ctx)
     geometry.instances.emplace_back();
     geometry.stats.instanceCount = geometry.stats.triangleCount = 1;
     auto scene = RHIRayTracingScene::Create();
-    auto output = RHIBuffer::Create({5 * 64 * sizeof(float), BufferUsage::Storage, true, nullptr});
+    auto output = RHIBuffer::Create({6 * 64 * sizeof(float), BufferUsage::Storage, true, nullptr});
     auto set = RHIDescriptorSet::Create();
     set->BindStorageBuffer(0, output);
     set->BindAccelerationStructure(22, scene);
@@ -40,9 +40,10 @@ static void TestShadows(RHIContext& ctx)
     // Finally move one edge through the light center: both area shapes must
     // be partially visible when averaged over independent pixel seeds.
     float reference[5]{};
-    for (int pass = 0; pass < 4; ++pass)
+    for (int pass = 0; pass < 6; ++pass)
     {
         geometry.instances[0].objectToWorld[3].z = pass == 2 ? 2.f : 0.f;
+        if (pass >= 4) geometry.instances[0].objectToWorld[3].z = pass == 4 ? -1.f : -0.99f;
         geometry.instances[0].objectToWorld[3].x = pass == 3 ? 2.f : 0.f;
         Check(scene->Update(geometry, {1}, {}, {uint8_t(pass == 1 ? 0xfe : 0xff)}), "TLAS update");
         if (pass) Check(scene->GetStats().blasBuilt == 0, "Static BLAS was rebuilt");
@@ -55,7 +56,7 @@ static void TestShadows(RHIContext& ctx)
         auto cmd = ctx.GetCommandBuffer();
         cmd->BindPipeline(pipeline);
         cmd->BindDescriptorSet(set, 0);
-        cmd->Dispatch(5, 64, 1);
+        cmd->Dispatch(6, 64, 1);
         VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
         barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
         barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
@@ -64,6 +65,12 @@ static void TestShadows(RHIContext& ctx)
         ctx.EndFrame();
         ctx.WaitIdle();
         const float* values = static_cast<const float*>(output->Map());
+        if (pass >= 4)
+        {
+            for (int j = 0; j < 64; ++j)
+                Check(values[320+j] == (pass == 4 ? 1.f : 0.f), "Flat receiver self-hit or missed close blocker");
+            continue;
+        }
         for (int i = 0; i < 5; ++i)
         {
             if (pass == 1) reference[i] = values[i];

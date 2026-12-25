@@ -159,6 +159,8 @@ struct RGFrameData
 	void EndModelFrame() { m_PreviousModels.swap(m_CurrentModels); }
 
 	DirectionalCSM::Uniforms DirectionalCascades{};
+	float CSMMaxDistance = 0.f; // Zero follows the camera far plane.
+	bool RasterDirectOnly = false;
 	entt::entity ShadowedDirectional = entt::null;
 	bool HasDirectionalShadowMap = false;
 	bool HasLocalShadowMap = false;

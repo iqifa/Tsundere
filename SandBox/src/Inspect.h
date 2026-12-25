@@ -28,4 +28,9 @@ public:
 
 	void DrawEntityNode(Entity entity);
 
+private:
+	bool m_HasPendingReparent = false;
+	entt::entity m_PendingReparentChild = entt::null;
+	entt::entity m_PendingReparentNewParent = entt::null;
+	entt::entity m_ExpandEntityNextFrame = entt::null;
 };

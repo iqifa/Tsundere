@@ -79,6 +79,12 @@ TextureViewerPanel*& TextureViewerPanel::Instance()
 	return instance;
 }
 
+void TextureViewerPanel::OnAssetRenamed(const std::string& oldPath, const std::string& newPath, bool isDirectory)
+{
+	if (Instance())
+		Engine::AssetDatabase::RemapPath(Instance()->m_Path, oldPath, newPath, isDirectory);
+}
+
 void TextureViewerPanel::OnImGuiRender()
 {
 	if (!m_Open)

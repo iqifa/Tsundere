@@ -62,6 +62,11 @@ public:
 	// oldTexture at newTexture (e.g. after a texture is reimported).
 	static void ReplaceTexture(const RHITexture2D* oldTexture, const Ref<RHITexture2D>& newTexture);
 
+	// Updates m_AssetPath (and m_Name + on-disk Name: header when renaming a .tmat file)
+	// on every live Material whose asset path matches oldPath or lies inside oldPath.
+	// Returns the number of live Material instances updated.
+	static size_t OnAssetRenamed(const std::string& oldPath, const std::string& newPath, bool isDirectory);
+
 	// Shader management
 	void SetShader(Ref<RHIShader> shader);
 	Ref<RHIShader> GetShader() const { return m_Shader; }

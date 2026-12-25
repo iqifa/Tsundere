@@ -39,7 +39,7 @@ float RayVisibility(Surface s, vec4 ray)
 {
     float scale = max(1.0, max(abs(s.P.x), max(abs(s.P.y), abs(s.P.z))));
     float bias = max(1e-4, scale * 2e-6);
-    vec3 offset = (dot(s.N, ray.xyz) >= 0.0 ? s.N : -s.N) * bias;
+    vec3 offset = (dot(s.N, ray.xyz) >= 0.0 ? s.N : -s.N) * (bias + s.shadowDepthError);
     vec3 direction = ray.xyz;
     float limit = ray.w;
     if (limit < 1e29)

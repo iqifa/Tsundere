@@ -26,6 +26,7 @@ public:
 	static std::vector<Ref<RHITexture2D>> Replace(const std::string& path, Ref<RHITexture2D> tex);
 
 	static void Remove(const std::string& path);
+	static void OnAssetRenamed(const std::string& oldPath, const std::string& newPath, bool isDirectory);
 	static void Clear();
 
 	// Snapshot for UI. The live map stays inside the DLL.

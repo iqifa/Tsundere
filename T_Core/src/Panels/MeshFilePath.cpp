@@ -1,4 +1,5 @@
 #include"MeshFilePath.h"
+#include"Core/Assets/AssetDatabase.h"
 #include"Debug/Debug.h"
 #include"Core/Threading/ResourceLoader.h"
 using namespace std;
@@ -75,4 +76,30 @@ void My_map::RemoveModelPath(const std::string& path)
 	auto it = std::find(ModlePaths.begin(), ModlePaths.end(), path);
 	if (it != ModlePaths.end())
 		ModlePaths.erase(it);
+}
+
+void My_map::OnAssetRenamed(const std::string& oldPath, const std::string& newPath, bool isDirectory)
+{
+	{
+		unique_lock lock(s_Mutex);
+		std::vector<std::pair<std::string, Ref<Model>>> remapped;
+		for (auto it = m_ModleMap.begin(); it != m_ModleMap.end(); )
+		{
+			std::string key = it->first;
+			if (Engine::AssetDatabase::RemapPath(key, oldPath, newPath, isDirectory))
+			{
+				remapped.emplace_back(std::move(key), std::move(it->second));
+				it = m_ModleMap.erase(it);
+			}
+			else
+			{
+				++it;
+			}
+		}
+		for (auto& [key, model] : remapped)
+			m_ModleMap[key] = std::move(model);
+	}
+
+	for (auto& p : ModlePaths)
+		Engine::AssetDatabase::RemapPath(p, oldPath, newPath, isDirectory);
 }

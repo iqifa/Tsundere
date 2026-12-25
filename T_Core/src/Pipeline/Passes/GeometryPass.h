@@ -206,8 +206,9 @@ public:
 			});
 		if (!hadReadyMesh && m_CubePipeline && m_Scene->m_Registry.view<Component::MeshRender>().empty())
 			DrawFallbackCube(cmd, shadow, ao);
-		m_Lightmap.Draw(*m_Scene, cmd, m_FrameData->Camera.JitteredViewProj,
-			m_MeshRenderer.DefaultTexture(), true);
+		if (!m_FrameData->RasterDirectOnly)
+			m_Lightmap.Draw(*m_Scene, cmd, m_FrameData->Camera.JitteredViewProj,
+				m_MeshRenderer.DefaultTexture(), true);
 	}
 
 	void SetViewportSize(uint32_t width, uint32_t height) override

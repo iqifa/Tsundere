@@ -60,6 +60,25 @@ public:
 			Instance()->m_Open = false;
 	}
 
+	static void OnAssetRenamed(const std::string& oldPath, const std::string& newPath, bool isDirectory)
+	{
+		if (Instance())
+			Engine::AssetDatabase::RemapPath(Instance()->m_SelectedPath, oldPath, newPath, isDirectory);
+		if (auto scene = BoundScene())
+		{
+			bool anyModelChanged = false;
+			auto view = scene->m_Registry.view<Component::MeshRender>();
+			for (auto entity : view)
+			{
+				auto& mr = view.get<Component::MeshRender>(entity);
+				if (Engine::AssetDatabase::RemapPath(mr.ModelPath, oldPath, newPath, isDirectory))
+					anyModelChanged = true;
+			}
+			if (anyModelChanged)
+				SceneChanges::NotifyModelBinding();
+		}
+	}
+
 	static const std::string& ShowingPath()
 	{
 		static const std::string empty;

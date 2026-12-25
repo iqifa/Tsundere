@@ -36,6 +36,18 @@ CubemapViewerPanel*& CubemapViewerPanel::Instance()
 	return instance;
 }
 
+void CubemapViewerPanel::OnAssetRenamed(const std::string& oldPath, const std::string& newPath, bool isDirectory)
+{
+	if (!Instance())
+		return;
+	auto* panel = Instance();
+	Engine::AssetDatabase::RemapPath(panel->m_Path, oldPath, newPath, isDirectory);
+	for (auto& face : panel->m_SavedFaces)
+		Engine::AssetDatabase::RemapPath(face, oldPath, newPath, isDirectory);
+	for (auto& face : panel->m_EditFaces)
+		Engine::AssetDatabase::RemapPath(face, oldPath, newPath, isDirectory);
+}
+
 void CubemapViewerPanel::Show(const std::string& path)
 {
 	if (path != m_Path)

@@ -88,3 +88,80 @@ public:
 	friend class Entity;
 
 };
+
+inline bool Entity::IsDescendantOf(entt::entity potentialAncestor) const
+{
+	if (!m_Scene || potentialAncestor == entt::null)
+		return false;
+	const auto& registry = m_Scene->m_Registry;
+	entt::entity current = m_EntityHandle;
+	size_t remaining = registry.storage<entt::entity>()->size();
+	while (current != entt::null && remaining-- > 0)
+	{
+		if (!registry.valid(current))
+			return false;
+		if (current == potentialAncestor)
+			return true;
+		const auto* parent = registry.try_get<Component::Parent>(current);
+		current = parent ? parent->parent : entt::null;
+	}
+	return false;
+}
+
+inline bool Entity::CanReparentTo(entt::entity newParent) const
+{
+	if (!m_Scene || !m_Scene->m_Registry.valid(m_EntityHandle))
+		return false;
+	if (newParent == entt::null)
+		return true;
+	if (!m_Scene->m_Registry.valid(newParent))
+		return false;
+	if (newParent == m_EntityHandle)
+		return false;
+	return !Entity{ m_Scene, newParent }.IsDescendantOf(m_EntityHandle);
+}
+
+inline bool Entity::SetParent(entt::entity parentID)
+{
+	if (!CanReparentTo(parentID))
+		return false;
+
+	auto& prepar = GetComponent<Parent>();
+	if (parentID == prepar.parent)
+		return false;
+
+	if (prepar.parent == entt::null)
+	{
+		RemoveComponent<Top>();
+	}
+	else if (m_Scene->m_Registry.valid(prepar.parent))
+	{
+		Entity{ m_Scene, prepar.parent }.GetComponent<Child>().removeChild(m_EntityHandle);
+	}
+
+	if (parentID == entt::null)
+	{
+		if (!HasComponent<Top>())
+			AddComponent<Top>();
+	}
+	else
+	{
+		Entity{ m_Scene, parentID }.GetComponent<Child>().addChild(m_EntityHandle);
+	}
+
+	prepar.ChangeParent(parentID);
+	SceneChanges::NotifyActivation();
+	return true;
+}
+
+inline void Entity::addchildwithchangeparent(entt::entity childID)
+{
+	if (!m_Scene || !m_Scene->m_Registry.valid(childID))
+		return;
+	Entity{ m_Scene, childID }.SetParent(m_EntityHandle);
+}
+
+inline void Entity::setparenwithdelself(entt::entity parentID)
+{
+	SetParent(parentID);
+}

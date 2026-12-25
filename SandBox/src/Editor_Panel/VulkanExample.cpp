@@ -637,6 +637,16 @@ void VulkanExampleLayer::OnImGuiRender()
 			ImGui::EndDisabled();
 			ImGui::EndDisabled();
 			ImGui::Text("Raster shadows: %s", m_GraphFrameData->ShadowTLAS ? "Ray Query" : "Shadow Maps");
+			ImGui::Checkbox("Raster direct lighting only", &m_GraphFrameData->RasterDirectOnly);
+			ImGui::SetItemTooltip("Exclude ambient, IBL, Surfel GI and baked lightmaps. Other lights and emission remain visible.");
+			if (!m_GraphFrameData->ShadowTLAS && currentcamera)
+			{
+				ImGui::DragFloat("CSM max distance", &m_GraphFrameData->CSMMaxDistance,
+					1.f, 0.f, currentcamera->getFar(), "%.1f", ImGuiSliderFlags_AlwaysClamp);
+				ImGui::SetItemTooltip("Zero follows the camera far plane. Shorter ranges improve nearby shadow detail.");
+				const auto& splits = m_GraphFrameData->DirectionalCascades.farDepth;
+				ImGui::Text("CSM splits: %.1f / %.1f / %.1f / %.1f", splits.x, splits.y, splits.z, splits.w);
+			}
 			ImGui::BeginDisabled(!m_SurfelGIEnabled && (!supported || !deferred || pathTracing));
 			ImGui::Checkbox("Surfel GI", &m_SurfelGIEnabled);
 			ImGui::SetItemTooltip("Diffuse GI using Vulkan Ray Query, independent of raster shadows.");
@@ -879,7 +889,6 @@ void VulkanExampleLayer::ExecuteRenderGraph()
 	GPUPathTracePass::GetStats().graphGpuMs = m_GraphTimer ? m_GraphTimer->GetMilliseconds() : -1.0;
 	m_GraphFrameData->EndModelFrame();
 	m_GraphFrameData->EndCameraFrame();
-	m_SurfelPanel.Record(frame.SurfelGIActive ? m_SurfelGI.get() : nullptr);
 
 	RHITexture2D* finalColor = m_GraphFinalColor.id != InvalidResourceId
 		? m_RenderGraph.GetExportedTexture(m_GraphFinalColor)

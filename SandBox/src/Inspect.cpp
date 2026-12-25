@@ -2,6 +2,7 @@
 #include "Platform/FileDialog.h"
 #include "Scene/SceneSerializer.h"
 #include "Panels/AssetPicker.h"
+#include <algorithm>
 
 Inspect::Inspect(Ref<Scene> scene, std::string name) : BasePanel(name)
 {
@@ -107,6 +108,25 @@ void Inspect::OnImGuiRender()
 		}
 		ImGui::AlignTextToFramePadding();
 		ImGui::TextUnformatted(sceneLabel.c_str());
+		if (ImGui::BeginDragDropTarget())
+		{
+			const ImGuiPayload* peek = ImGui::GetDragDropPayload();
+			if (peek && peek->IsDataType("SCENE_ENTITY") && peek->DataSize == sizeof(entt::entity))
+			{
+				const entt::entity dragged = *static_cast<const entt::entity*>(peek->Data);
+				if (m_Context->m_Registry.valid(dragged) &&
+					Entity{ m_Context.get(), dragged }.GetComponent<Parent>().parent != entt::null)
+				{
+					if (ImGui::AcceptDragDropPayload("SCENE_ENTITY"))
+					{
+						m_PendingReparentChild = dragged;
+						m_PendingReparentNewParent = entt::null;
+						m_HasPendingReparent = true;
+					}
+				}
+			}
+			ImGui::EndDragDropTarget();
+		}
 		ImGui::SameLine();
 		const float btnW = ImGui::CalcTextSize("Unload").x + ImGui::GetStyle().FramePadding.x * 2.0f;
 		const float rightX = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - btnW;
@@ -127,19 +147,50 @@ void Inspect::OnImGuiRender()
 		DrawEntityNode(entity);
 	}
 
+	const ImVec2 avail = ImGui::GetContentRegionAvail();
+	ImGui::Dummy(ImVec2(std::max(avail.x, 1.0f), std::max(avail.y, 48.0f)));
+	const bool emptyAreaHovered = ImGui::IsItemHovered();
+	if (ImGui::BeginDragDropTarget())
+	{
+		const ImGuiPayload* peek = ImGui::GetDragDropPayload();
+		if (peek && peek->IsDataType("SCENE_ENTITY") && peek->DataSize == sizeof(entt::entity))
+		{
+			const entt::entity dragged = *static_cast<const entt::entity*>(peek->Data);
+			if (m_Context->m_Registry.valid(dragged) &&
+				Entity{ m_Context.get(), dragged }.GetComponent<Parent>().parent != entt::null)
+			{
+				if (ImGui::AcceptDragDropPayload("SCENE_ENTITY"))
+				{
+					m_PendingReparentChild = dragged;
+					m_PendingReparentNewParent = entt::null;
+					m_HasPendingReparent = true;
+				}
+			}
+		}
+		ImGui::EndDragDropTarget();
+	}
+
+	if (m_HasPendingReparent)
+	{
+		if (m_Context->m_Registry.valid(m_PendingReparentChild))
+		{
+			Entity child{ m_Context.get(), m_PendingReparentChild };
+			if (child.SetParent(m_PendingReparentNewParent) && m_PendingReparentNewParent != entt::null)
+				m_ExpandEntityNextFrame = m_PendingReparentNewParent;
+		}
+		m_HasPendingReparent = false;
+		m_PendingReparentChild = entt::null;
+		m_PendingReparentNewParent = entt::null;
+	}
+
 	if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && ImGui::IsWindowHovered() &&
-		!ImGui::IsAnyItemHovered())
+		(!ImGui::IsAnyItemHovered() || emptyAreaHovered))
 		m_SelectedContext = null;
 
 	if (ImGui::BeginPopupContextWindow(0, 1))
 	{
 		if (ImGui::MenuItem("Create Empty Entity"))
 		{
-			//Entity entity = m_Context->CreateEntity("Empty Entity");
-			//Entity childOne = m_Context->CreateEntity("ChildOne");
-
-			//entity.addchildwithchangeparent(childOne);
-
 			Entity entity = m_Context->CreateEntity("Empty Entity");
 			if (m_SelectedContext != null)
 			{
@@ -147,7 +198,12 @@ void Inspect::OnImGuiRender()
 			}
 
 		}
-		if (m_SelectedContext != null) {
+		if (m_SelectedContext != null && m_Context->m_Registry.valid(m_SelectedContext)) {
+			if (Entity{ m_Context.get(), m_SelectedContext }.GetComponent<Parent>().parent != entt::null)
+			{
+				if (ImGui::MenuItem("Unparent (Move to Root)"))
+					Entity{ m_Context.get(), m_SelectedContext }.SetParent(entt::null);
+			}
 			if (ImGui::MenuItem("Delete"))
 			{
 				for (auto entityID : m_Context->m_Registry.view<ID>())
@@ -178,49 +234,76 @@ void Inspect::OnEvent(Eventing::Event<>& event)
 
 void Inspect::DrawEntityNode(Entity entity)
 {
-	if (m_SelectedContext != null)
+	auto& tag = entity.GetComponent<Tag>();
+	const bool hasChildren = !entity.GetComponent<Child>().children.empty();
+
+	if (m_ExpandEntityNextFrame == entity.m_EntityHandle)
 	{
-		bool a = Entity{ m_Context.get(),m_SelectedContext }.HasComponent <Tag>();
+		ImGui::SetNextItemOpen(true, ImGuiCond_Always);
+		m_ExpandEntityNextFrame = entt::null;
 	}
 
+	ImGuiTreeNodeFlags flags =
+		(m_SelectedContext == entity ? ImGuiTreeNodeFlags_Selected : 0) |
+		ImGuiTreeNodeFlags_OpenOnArrow |
+		ImGuiTreeNodeFlags_OpenOnDoubleClick |
+		ImGuiTreeNodeFlags_SpanAvailWidth;
+	if (!hasChildren)
+		flags |= ImGuiTreeNodeFlags_Leaf;
 
-	auto& tag = entity.GetComponent<Tag>();
-	ImGuiTreeNodeFlags flags = (m_SelectedContext == entity ? ImGuiTreeNodeFlags_Selected : 0) | ImGuiTreeNodeFlags_OpenOnArrow;
-	bool opened = ImGui::TreeNodeEx((void*)(entt::entity)entity, flags, tag.tag.c_str());
+	bool opened = ImGui::TreeNodeEx(
+		(void*)(intptr_t)(uint32_t)(entt::entity)entity,
+		flags,
+		"%s",
+		tag.tag.c_str());
 
-	if (ImGui::IsItemClicked())
+	if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen())
 	{
 		m_SelectedContext = entity;
 		Info_Core("Switch Select" + Entity{ m_Context.get(),m_SelectedContext }.GetComponent<Tag>().tag);
 	}
-	bool Deleted = false;
-	/*if (ImGui::BeginPopupContextWindow(0, 1))
-	{
 
-		if (ImGui::MenuItem("Delete Empty"))
-			Deleted = true;
-		ImGui::EndPopup();
-	}*/
+	if (ImGui::BeginDragDropSource())
+	{
+		entt::entity payloadEntity = entity.m_EntityHandle;
+		ImGui::SetDragDropPayload("SCENE_ENTITY", &payloadEntity, sizeof(entt::entity));
+		ImGui::TextUnformatted(tag.tag.c_str());
+		ImGui::EndDragDropSource();
+	}
+
+	if (ImGui::BeginDragDropTarget())
+	{
+		const ImGuiPayload* peek = ImGui::GetDragDropPayload();
+		if (peek && peek->IsDataType("SCENE_ENTITY") && peek->DataSize == sizeof(entt::entity))
+		{
+			const entt::entity dragged = *static_cast<const entt::entity*>(peek->Data);
+			if (m_Context->m_Registry.valid(dragged))
+			{
+				Entity draggedEntity{ m_Context.get(), dragged };
+				if (draggedEntity.CanReparentTo(entity.m_EntityHandle) &&
+					draggedEntity.GetComponent<Parent>().parent != entity.m_EntityHandle)
+				{
+					if (ImGui::AcceptDragDropPayload("SCENE_ENTITY"))
+					{
+						m_PendingReparentChild = dragged;
+						m_PendingReparentNewParent = entity.m_EntityHandle;
+						m_HasPendingReparent = true;
+					}
+				}
+			}
+		}
+		ImGui::EndDragDropTarget();
+	}
+
 	if (opened)
 	{
-		ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_SpanAvailWidth;
-
 		for (auto childID : entity.GetComponent<Child>().children)
 		{
-			Entity child = Entity{ m_Context.get(),childID };
+			if (!m_Context->m_Registry.valid(childID))
+				continue;
+			Entity child = Entity{ m_Context.get(), childID };
 			DrawEntityNode(child);
 		}
-
-
 		ImGui::TreePop();
-	}
-	if (Deleted)
-	{
-		for (auto childID : entity.GetComponent<Child>().children)
-		{
-			Entity child = Entity{ m_Context.get(),childID };
-			m_Context->DestoryEntity(child);
-		}
-		m_Context->DestoryEntity({ m_Context.get(),m_SelectedContext });
 	}
 }

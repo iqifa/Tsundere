@@ -28,32 +28,43 @@ float SampleDirectionalCascade(int cascade, vec3 position, vec3 normal, vec3 lig
     vec3 N = nLen2 > 1e-12 ? normal * inversesqrt(nLen2) : vec3(0.0);
     vec3 L = lLen2 > 1e-12 ? lightDirection * inversesqrt(lLen2) : vec3(0.0);
     float ndl = clamp(dot(N, L), 0.0, 1.0);
-    float sinTheta = sqrt(max(0.0, 1.0 - ndl * ndl));
 
     // Derive this cascade's world-space texel size and depth span from the orthographic VP rows.
-    float scaleX = length(vec3(vp[0][0], vp[1][0], vp[2][0]));
-    float scaleY = length(vec3(vp[0][1], vp[1][1], vp[2][1]));
+    vec3 rowX = vec3(vp[0][0], vp[1][0], vp[2][0]);
+    vec3 rowY = vec3(vp[0][1], vp[1][1], vp[2][1]);
+    float scaleX = length(rowX);
+    float scaleY = length(rowY);
     float invDepthRange = length(vec3(vp[0][2], vp[1][2], vp[2][2]));
     float texelWorld = max(
         2.0 / max(scaleX * float(extent.x), 1e-6),
         2.0 / max(scaleY * float(extent.y), 1e-6));
 
-    // Normal offset bias cancels the 1/cos(theta) slope term across the 3x3 PCF neighborhood.
-    vec3 biasedPosition = position + N * (texelWorld * 2.25 * sinTheta);
-    vec3 ndc = (vp * vec4(biasedPosition, 1.0)).xyz; // orthographic W = 1
+    // Project the receiver plane to each tap's texel center. Light-space depth
+    // increases along -L, so moving across the plane adds dot(N, deltaXY)/N.L.
+    vec2 slope = vec2(dot(N, rowX), dot(N, rowY)) /
+        max(vec2(scaleX * scaleX, scaleY * scaleY), vec2(1e-12));
+    slope *= (2.0 * invDepthRange / max(ndl, 0.05)) / vec2(extent);
+    vec3 ndc = (vp * vec4(position, 1.0)).xyz; // orthographic W = 1
     if (any(greaterThan(abs(ndc.xy), vec2(1.0))) || ndc.z <= 0.0 || ndc.z >= 1.0)
         return 1.0;
 
-    ivec2 center = origin + ivec2((ndc.xy * 0.5 + 0.5) * vec2(extent));
-    float bias = clamp(0.0001 + 0.35 * texelWorld * invDepthRange, 0.0001, 0.0025);
+    vec2 coord = vec2(origin) + (ndc.xy * 0.5 + 0.5) * vec2(extent);
+    ivec2 center = ivec2(floor(coord));
+    float bias = max(2e-6, 0.125 * texelWorld * invDepthRange);
     float visibility = 0.0;
+    float totalWeight = 0.0;
     for (int y = -1; y <= 1; ++y)
     for (int x = -1; x <= 1; ++x)
     {
-        ivec2 pixel = clamp(center + ivec2(x, y), origin, origin + extent - 1);
-        visibility += step(ndc.z - bias, texelFetch(u_ShadowMap, pixel, 0).r);
+        ivec2 tap = center + ivec2(x, y);
+        ivec2 pixel = clamp(tap, origin, origin + extent - 1);
+        vec2 tent = max(vec2(0.0), 1.5 - abs(vec2(tap) + 0.5 - coord));
+        float weight = tent.x * tent.y;
+        float receiver = ndc.z + dot(slope, vec2(pixel) + 0.5 - coord);
+        visibility += weight * step(min(receiver, 1.0) - bias, texelFetch(u_ShadowMap, pixel, 0).r);
+        totalWeight += weight;
     }
-    return visibility / 9.0;
+    return visibility / totalWeight;
 }
 
 float DirectionalVisibility(vec3 position, vec3 normal, vec3 lightDirection)

@@ -8,6 +8,7 @@
 #include "Platform/RHI/RHIImGuiRenderer.h"
 #include "Platform/FileDialog.h"
 #include "Core/Assets/AssetDatabase.h"
+#include "Panels/AssetsPanel.h"
 #include "Panels/MeshFilePath.h"
 #include "Panels/AssetPicker.h"
 #include "Debug/Debug.h"
@@ -17,6 +18,7 @@
 #include <cctype>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <unordered_set>
 
 // Writes the material back to its .tmat when it already has an asset path.
@@ -34,12 +36,35 @@ inline void DrawMaterialFields(Ref<Engine::Material> mat)
 	if (!mat)
 		return;
 
+	static const Engine::Material* s_RenameErrorMat = nullptr;
+	static std::string s_RenameError;
+
 	char nameBuf[128];
-	strcpy_s(nameBuf, sizeof(nameBuf), mat->GetName().c_str());
+	strncpy_s(nameBuf, sizeof(nameBuf), mat->GetName().c_str(), _TRUNCATE);
 	if (ImGui::InputText("Name", nameBuf, sizeof(nameBuf)))
 		mat->SetName(nameBuf);
 	if (ImGui::IsItemDeactivatedAfterEdit())
-		SaveMaterialAsset(mat);
+	{
+		if (!mat->GetAssetPath().empty())
+		{
+			std::string renameError;
+			if (Engine::MaterialLibrary::RenameAsset(mat, mat->GetName(), renameError))
+			{
+				if (s_RenameErrorMat == mat.get())
+					s_RenameError.clear();
+				AssetsPanel::RefreshActive();
+			}
+			else
+			{
+				mat->SetName(std::filesystem::path(mat->GetAssetPath()).stem().string());
+				s_RenameErrorMat = mat.get();
+				s_RenameError = renameError;
+				Warn_Core("Material rename failed: {0}", renameError);
+			}
+		}
+	}
+	if (s_RenameErrorMat == mat.get() && !s_RenameError.empty())
+		ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.35f, 1.0f), "%s", s_RenameError.c_str());
 
 	// Deferred mutations: SetShader() rebuilds m_Parameters, which would
 	// invalidate references into it below. Apply only after all UI is done.

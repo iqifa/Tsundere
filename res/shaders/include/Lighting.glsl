@@ -35,6 +35,7 @@ struct Surface
     float shininess;
 #ifdef TS_RAY_SHADOWS
     uint shadowSeed;
+    float shadowDepthError;
 #endif
 };
 

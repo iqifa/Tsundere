@@ -99,9 +99,10 @@ void CheckLiveDispatch(uint lane)
     uvec4 evidence = uvec4(0u, 0xffffffffu, 0u, 0u);
     if (u_Check.x != 0u)
     {
+        uint activeRays = min(requested, u_Check.x);
         if (lane == 0u && (gridArgs.w != touched || gridArgs.x != (touched + 63u) / 64u ||
             activeArgs.w > TestCapacity || activeArgs.x != (activeArgs.w + 63u) / 64u ||
-            rayArgs.x != (requested > 0u ? (u_Check.x + 63u) / 64u : 0u))) ++result.z;
+            rayArgs.x != (activeRays + 63u) / 64u)) ++result.z;
         for (uint i = lane; i < min(activeArgs.w, TestCapacity); i += 64u)
         {
             uint id = freeSlots[i]; // free list is reused for active IDs
@@ -110,10 +111,10 @@ void CheckLiveDispatch(uint lane)
         }
         for (uint bin = lane; bin < SURFEL_BIN_COUNT; bin += 64u)
             if (counts[bin] != 0u) ++grid.w;
-        for (uint i = lane; i < (requested > 0u ? u_Check.x : 0u); i += 64u)
+        for (uint i = lane; i < activeRays; i += 64u)
         {
             uint source = sorted[i];
-            if (source >= u_Check.x || owners[source] >= TestCapacity)
+            if (source >= activeRays || owners[source] >= TestCapacity)
                 continue;
             uvec2 rank = ranks[source];
             Surfel owner = surfels[owners[source]];

@@ -33,12 +33,17 @@ class T_API AssetDatabase
 {
 public:
 	static void Sync(const std::filesystem::path& root);
+	static void Resync();
 
 	static std::vector<AssetRecord> GetByKind(AssetKind kind);
 	static uint64_t UidForPath(const std::filesystem::path& path, AssetKind kind);
 	static std::string Resolve(uint64_t uid, AssetKind kind);
 
 	static std::string NormalizePath(const std::filesystem::path& path);
+	// If path matches oldPath (or lies inside oldPath when isDirectory is true),
+	// rewrites path to its corresponding location under newPath and returns true.
+	static bool RemapPath(std::string& path, const std::string& oldPath,
+		const std::string& newPath, bool isDirectory);
 
 	static std::vector<uint32_t> DisabledSubmeshes(const std::filesystem::path& model);
 	static bool SetSubmeshActive(const std::filesystem::path& model, uint32_t index,

@@ -39,9 +39,10 @@ public:
 	struct DiskStats
 	{
 		uint32_t created = 0, removed = 0, kept = 0, rejected = 0;
+		uint32_t activeRays = 0, requestedRays = 0, rayBudget = 0, _pad = 0;
 		uint32_t Live() const { return kept + created; }
 	};
-	static_assert(sizeof(DiskStats) == 16, "Must match SurfelGI disk statistics");
+	static_assert(sizeof(DiskStats) == 32, "Must match SurfelGI disk statistics");
 
 	void SetDiskSettings(DiskSettings settings)
 	{

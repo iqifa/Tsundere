@@ -51,7 +51,7 @@ void main()
         return;
 
     GBufferSurface g = ReadGBuffer(p);
-    Surface s = MakePBRSurface(world, g.normal, u_Eye.xyz - world, g.baseColor, g.metallic);
+    Surface s = MakeDeferredSurface(world, g, u_Eye.xyz, depth, u_InverseViewProjection);
     if (CollectCounters())
     {
         uint prev = atomicAdd(evaluationsLow, iterations);

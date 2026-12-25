@@ -11,9 +11,11 @@
 #include "Core/Assets/CubemapAsset.h"
 #include <set>
 #include "Trans/SceneCamera.h"
+#include "Scene/LightmapData.h"
 #include "Scene/SceneSerializer.h"
 #include <algorithm>
 #include <cctype>
+#include <cstring>
 
 // Resolve the project root (the directory containing res/) as an absolute path.
 // The working directory varies between VS launch, double-click launch and
@@ -34,11 +36,62 @@ static fs::path FindProjectRoot()
 	return fs::current_path();
 }
 
+namespace {
+
+std::string TrimAssetName(std::string text)
+{
+	const auto begin = text.find_first_not_of(" \t\r\n");
+	if (begin == std::string::npos)
+		return {};
+	const auto end = text.find_last_not_of(" \t\r\n");
+	return text.substr(begin, end - begin + 1);
+}
+
+bool HasIllegalAssetNameChars(const std::string& name)
+{
+	for (unsigned char c : name)
+	{
+		if (c < 32 || c == '/' || c == '\\' || c == ':' || c == '*' ||
+			c == '?' || c == '"' || c == '<' || c == '>' || c == '|')
+			return true;
+	}
+	return false;
+}
+
+bool EndsWithCaseInsensitive(const std::string& value, const std::string& suffix)
+{
+	if (suffix.size() > value.size())
+		return false;
+	const size_t offset = value.size() - suffix.size();
+	for (size_t i = 0; i < suffix.size(); ++i)
+	{
+		if (std::tolower(static_cast<unsigned char>(value[offset + i])) !=
+			std::tolower(static_cast<unsigned char>(suffix[i])))
+			return false;
+	}
+	return true;
+}
+
+} // namespace
+
+AssetsPanel*& AssetsPanel::Instance()
+{
+	static AssetsPanel* instance = nullptr;
+	return instance;
+}
+
+void AssetsPanel::RefreshActive()
+{
+	if (Instance())
+		Instance()->Refresh();
+}
+
 AssetsPanel::AssetsPanel(const std::string& name)
 	: Layer(name)
 	, m_RootDirectory(FindProjectRoot() / "Assets")
 	, m_CurrentDirectory(m_RootDirectory)
 {
+	Instance() = this;
 	// Create the asset workspace if it does not exist yet, with standard
 	// subfolders so imports have an obvious home.
 	if (!fs::exists(m_RootDirectory))
@@ -60,6 +113,12 @@ AssetsPanel::AssetsPanel(const std::string& name)
 	RefreshCurrentDirectory();
 }
 
+AssetsPanel::~AssetsPanel()
+{
+	if (Instance() == this)
+		Instance() = nullptr;
+}
+
 void AssetsPanel::SetRootDirectory(const std::string& path)
 {
 	m_RootDirectory = path;
@@ -73,6 +132,9 @@ void AssetsPanel::OnImGuiRender()
 	ImGui::Begin("Assets");
 
 	bool openCubemapImport = false;
+
+	if (ImGui::Button("New Folder"))
+		BeginNewFolder(m_CurrentDirectory);
 
 	ImGui::SameLine();
 	if (ImGui::Button("Refresh"))
@@ -114,8 +176,19 @@ void AssetsPanel::OnImGuiRender()
 		ImGui::Separator();
 		DrawAssetGrid();
 
+		if (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) &&
+			!ImGui::IsAnyItemActive() &&
+			ImGui::IsKeyPressed(ImGuiKey_F2, false) &&
+			m_SelectedIndex >= 0 && m_SelectedIndex < static_cast<int>(m_CurrentAssets.size()))
+		{
+			BeginRename(m_CurrentAssets[m_SelectedIndex].path);
+		}
+
 		if (ImGui::BeginPopupContextWindow("##assetsBlankCtx", ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems))
 		{
+			if (ImGui::MenuItem("New Folder"))
+				BeginNewFolder(m_CurrentDirectory);
+			ImGui::Separator();
 			if (ImGui::MenuItem("New Empty Scene"))
 				CreateSceneAsset();
 			if (ImGui::MenuItem("New Material"))
@@ -141,10 +214,31 @@ void AssetsPanel::OnImGuiRender()
 	}
 	ImGui::EndChild();
 
-	// Open and draw the modal from the Assets window's popup scope.
+	if (!m_PendingDeletePath.empty())
+	{
+		std::string toDelete = std::move(m_PendingDeletePath);
+		m_PendingDeletePath.clear();
+		DeleteAsset(toDelete);
+	}
+
+	// Open and draw modals from the Assets window's popup scope.
 	if (openCubemapImport)
 		ImGui::OpenPopup("Import Cubemap");
 	DrawCubemapImport();
+
+	if (m_OpenRenamePopup)
+	{
+		ImGui::OpenPopup("Rename Asset");
+		m_OpenRenamePopup = false;
+	}
+	DrawRenamePopup();
+
+	if (m_OpenNewFolderPopup)
+	{
+		ImGui::OpenPopup("New Folder");
+		m_OpenNewFolderPopup = false;
+	}
+	DrawNewFolderPopup();
 
 	ImGui::End();
 }
@@ -178,10 +272,31 @@ void AssetsPanel::DrawDirectoryTree(const fs::path& directory, bool& nodeOpen)
 	if (label.empty())
 		label = directory.string();
 
-	nodeOpen = ImGui::TreeNodeEx(label.c_str(), flags);
+	nodeOpen = ImGui::TreeNodeEx(directory.string().c_str(), flags, "%s", label.c_str());
 
-	if (ImGui::IsItemClicked())
+	if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen())
 		NavigateToDirectory(directory);
+
+	if (ImGui::BeginPopupContextItem())
+	{
+		if (ImGui::MenuItem("New Folder"))
+			BeginNewFolder(directory);
+		if (directory != m_RootDirectory)
+		{
+			ImGui::Separator();
+			if (ImGui::MenuItem("Rename"))
+				BeginRename(directory);
+			if (ImGui::MenuItem("Delete"))
+				m_PendingDeletePath = directory.string();
+		}
+		ImGui::Separator();
+		if (ImGui::MenuItem("Show in Explorer"))
+		{
+			std::string command = "explorer /select,\"" + fs::absolute(directory).string() + "\"";
+			system(command.c_str());
+		}
+		ImGui::EndPopup();
+	}
 
 	if (nodeOpen && hasSubdirs)
 	{
@@ -368,13 +483,10 @@ void AssetsPanel::DrawAssetContextMenu(const AssetEntry& entry)
 		ImGui::Separator();
 
 		if (ImGui::MenuItem("Delete"))
-			DeleteAsset(entry.path);
+			m_PendingDeletePath = entry.path;
 
-		if (ImGui::MenuItem("Rename"))
-		{
-			// TODO: Implement rename dialog
-			Info_Core("Rename not yet implemented");
-		}
+		if (ImGui::MenuItem("Rename", "F2"))
+			BeginRename(entry.path);
 
 		if (ImGui::MenuItem("Show in Explorer"))
 		{
@@ -602,6 +714,191 @@ void AssetsPanel::ImportAsset()
 	}
 }
 
+void AssetsPanel::BeginRename(const fs::path& targetPath)
+{
+	std::error_code ec;
+	if (!fs::exists(targetPath, ec))
+		return;
+
+	m_RenameTargetPath = targetPath.string();
+	m_RenameIsDirectory = fs::is_directory(targetPath, ec);
+	std::string initialName;
+	if (m_RenameIsDirectory)
+	{
+		m_RenameExtension.clear();
+		initialName = targetPath.filename().string();
+	}
+	else
+	{
+		m_RenameExtension = targetPath.extension().string();
+		initialName = targetPath.stem().string();
+	}
+
+	std::memset(m_RenameBuffer, 0, sizeof(m_RenameBuffer));
+	strncpy_s(m_RenameBuffer, sizeof(m_RenameBuffer), initialName.c_str(), _TRUNCATE);
+	m_RenameError.clear();
+	m_OpenRenamePopup = true;
+}
+
+void AssetsPanel::DrawRenamePopup()
+{
+	if (!ImGui::BeginPopupModal("Rename Asset", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+		return;
+
+	ImGui::TextUnformatted(m_RenameIsDirectory ? "New folder name:" : "New name:");
+	if (ImGui::IsWindowAppearing())
+		ImGui::SetKeyboardFocusHere();
+
+	ImGui::SetNextItemWidth(260.0f);
+	const bool enterPressed = ImGui::InputText(
+		"##RenameInput",
+		m_RenameBuffer,
+		sizeof(m_RenameBuffer),
+		ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
+	if (!m_RenameIsDirectory && !m_RenameExtension.empty())
+	{
+		ImGui::SameLine();
+		ImGui::TextDisabled("%s", m_RenameExtension.c_str());
+	}
+
+	if (!m_RenameError.empty())
+		ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.35f, 1.0f), "%s", m_RenameError.c_str());
+
+	const bool confirm = enterPressed || ImGui::Button("Rename", ImVec2(100.0f, 0.0f));
+	ImGui::SameLine();
+	const bool cancel = ImGui::Button("Cancel", ImVec2(100.0f, 0.0f)) ||
+		ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+
+	if (confirm)
+	{
+		std::string name = TrimAssetName(m_RenameBuffer);
+		if (!m_RenameIsDirectory && !m_RenameExtension.empty())
+		{
+			if (EndsWithCaseInsensitive(name, m_RenameExtension))
+				name = TrimAssetName(name.substr(0, name.size() - m_RenameExtension.size()));
+			if (!name.empty())
+				name += m_RenameExtension;
+		}
+
+		if (RenameAsset(m_RenameTargetPath, name, m_RenameError))
+		{
+			m_RenameError.clear();
+			ImGui::CloseCurrentPopup();
+		}
+	}
+	else if (cancel)
+	{
+		m_RenameError.clear();
+		ImGui::CloseCurrentPopup();
+	}
+
+	ImGui::EndPopup();
+}
+
+void AssetsPanel::BeginNewFolder(const fs::path& parentDir)
+{
+	m_NewFolderParent = parentDir.empty() ? m_CurrentDirectory : parentDir;
+
+	std::string defaultName = "NewFolder";
+	int suffix = 0;
+	std::error_code ec;
+	while (fs::exists(m_NewFolderParent / defaultName, ec))
+		defaultName = "NewFolder_" + std::to_string(++suffix);
+
+	std::memset(m_NewFolderBuffer, 0, sizeof(m_NewFolderBuffer));
+	strncpy_s(m_NewFolderBuffer, sizeof(m_NewFolderBuffer), defaultName.c_str(), _TRUNCATE);
+	m_NewFolderError.clear();
+	m_OpenNewFolderPopup = true;
+}
+
+void AssetsPanel::DrawNewFolderPopup()
+{
+	if (!ImGui::BeginPopupModal("New Folder", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+		return;
+
+	ImGui::TextUnformatted("Folder name:");
+	if (ImGui::IsWindowAppearing())
+		ImGui::SetKeyboardFocusHere();
+
+	ImGui::SetNextItemWidth(260.0f);
+	const bool enterPressed = ImGui::InputText(
+		"##NewFolderInput",
+		m_NewFolderBuffer,
+		sizeof(m_NewFolderBuffer),
+		ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
+
+	if (!m_NewFolderError.empty())
+		ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.35f, 1.0f), "%s", m_NewFolderError.c_str());
+
+	const bool confirm = enterPressed || ImGui::Button("Create", ImVec2(100.0f, 0.0f));
+	ImGui::SameLine();
+	const bool cancel = ImGui::Button("Cancel", ImVec2(100.0f, 0.0f)) ||
+		ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+
+	if (confirm)
+	{
+		if (CreateFolder(m_NewFolderParent, m_NewFolderBuffer, m_NewFolderError))
+		{
+			m_NewFolderError.clear();
+			ImGui::CloseCurrentPopup();
+		}
+	}
+	else if (cancel)
+	{
+		m_NewFolderError.clear();
+		ImGui::CloseCurrentPopup();
+	}
+
+	ImGui::EndPopup();
+}
+
+bool AssetsPanel::CreateFolder(const fs::path& parentDir, const std::string& folderName, std::string& error)
+{
+	error.clear();
+	const std::string trimmed = TrimAssetName(folderName);
+	if (trimmed.empty() || trimmed == "." || trimmed == ".." || HasIllegalAssetNameChars(trimmed))
+	{
+		error = "Invalid folder name.";
+		return false;
+	}
+
+	std::error_code ec;
+	const fs::path baseDir = parentDir.empty() ? m_CurrentDirectory : parentDir;
+	fs::create_directories(baseDir, ec);
+	if (ec)
+	{
+		error = "Failed to access parent folder: " + ec.message();
+		return false;
+	}
+
+	const fs::path target = baseDir / trimmed;
+	if (fs::exists(target, ec))
+	{
+		error = "A folder or file with that name already exists.";
+		return false;
+	}
+
+	if (!fs::create_directory(target, ec) || ec)
+	{
+		error = ec ? ec.message() : "Failed to create folder.";
+		Error_Core("Failed to create folder {0}: {1}", target.string(), error);
+		return false;
+	}
+
+	Info_Core("Created folder: {0}", target.string());
+	RefreshCurrentDirectory();
+	const std::string createdNorm = Engine::AssetDatabase::NormalizePath(target);
+	for (size_t i = 0; i < m_CurrentAssets.size(); ++i)
+	{
+		if (Engine::AssetDatabase::NormalizePath(m_CurrentAssets[i].path) == createdNorm)
+		{
+			m_SelectedIndex = static_cast<int>(i);
+			break;
+		}
+	}
+	return true;
+}
+
 void AssetsPanel::CreateSceneAsset()
 {
 	std::error_code ec;
@@ -646,7 +943,7 @@ void AssetsPanel::CreateMaterialAsset()
 	// parameters to show (Lamber.shader ships with the engine)
 	Ref<RHIShader> shader = ShaderLibiray::Get("res/shaders/Lamber.shader");
 	Ref<Engine::Material> mat = Engine::MaterialLibrary::CreateDefault(
-		target.filename().string(), shader);
+		target.stem().string(), shader);
 
 	if (!Engine::MaterialLibrary::Save(mat, target.string()))
 	{
@@ -663,14 +960,26 @@ void AssetsPanel::DeleteAsset(const std::string& path)
 {
 	try
 	{
-		if (fs::is_directory(path))
-			fs::remove_all(path);
+		const fs::path target(path);
+		if (fs::is_directory(target))
+			fs::remove_all(target);
 		else
 		{
-			fs::path meta(fs::path(path).string() + ".meta");
+			fs::path meta(target.string() + ".meta");
 			std::error_code ec;
 			fs::remove(meta, ec);
-			fs::remove(path);
+			fs::remove(target);
+		}
+
+		std::error_code ec;
+		while (!m_CurrentDirectory.empty() && !fs::exists(m_CurrentDirectory, ec))
+		{
+			if (m_CurrentDirectory == m_RootDirectory || m_CurrentDirectory == m_CurrentDirectory.parent_path())
+			{
+				m_CurrentDirectory = m_RootDirectory;
+				break;
+			}
+			m_CurrentDirectory = m_CurrentDirectory.parent_path();
 		}
 
 		Info_Core("Deleted asset: {0}", path);
@@ -683,31 +992,98 @@ void AssetsPanel::DeleteAsset(const std::string& path)
 	}
 }
 
-void AssetsPanel::RenameAsset(const std::string& oldPath, const std::string& newName)
+bool AssetsPanel::RenameAsset(const std::string& oldPath, const std::string& newName, std::string& error)
 {
+	error.clear();
+	const std::string trimmed = TrimAssetName(newName);
+	if (trimmed.empty() || trimmed == "." || trimmed == ".." || HasIllegalAssetNameChars(trimmed))
+	{
+		error = "Invalid name.";
+		return false;
+	}
+
 	try
 	{
-		fs::path old(oldPath);
-		fs::path newPath = old.parent_path() / newName;
-		fs::rename(old, newPath);
-
-		fs::path oldMeta(old.string() + ".meta");
-		fs::path newMeta(newPath.string() + ".meta");
-		if (fs::exists(oldMeta))
+		std::error_code ec;
+		const fs::path oldFs(oldPath);
+		if (!fs::exists(oldFs, ec))
 		{
-			std::error_code ec;
-			if (fs::exists(newMeta))
-				fs::remove(newMeta, ec);
-			fs::rename(oldMeta, newMeta);
+			error = "Asset no longer exists.";
+			return false;
 		}
 
-		Info_Core("Renamed asset: {0} -> {1}", oldPath, newPath.string());
+		const bool isDir = fs::is_directory(oldFs, ec);
+		const fs::path newFs = oldFs.parent_path() / trimmed;
+
+		if (oldFs.filename().string() == trimmed)
+			return true;
+
+		if (fs::exists(newFs, ec) && !fs::equivalent(oldFs, newFs, ec))
+		{
+			error = "An item with that name already exists.";
+			return false;
+		}
+
+		fs::rename(oldFs, newFs);
+
+		if (!isDir)
+		{
+			const fs::path oldMeta(oldFs.string() + ".meta");
+			const fs::path newMeta(newFs.string() + ".meta");
+			if (fs::exists(oldMeta, ec))
+			{
+				if (fs::exists(newMeta, ec) && !fs::equivalent(oldMeta, newMeta, ec))
+					fs::remove(newMeta, ec);
+				fs::rename(oldMeta, newMeta);
+			}
+
+			if (GetAssetType(newFs) == AssetEntry::Type::Scene)
+			{
+				const fs::path oldSidecar(Lightmap::DefaultSidecarPath(oldFs.string()));
+				const fs::path newSidecar(Lightmap::DefaultSidecarPath(newFs.string()));
+				if (!oldSidecar.empty() && fs::exists(oldSidecar, ec) && oldSidecar != newSidecar)
+				{
+					if (fs::exists(newSidecar, ec) && !fs::equivalent(oldSidecar, newSidecar, ec))
+						fs::remove(newSidecar, ec);
+					fs::rename(oldSidecar, newSidecar, ec);
+				}
+			}
+		}
+
+		Engine::MaterialLibrary::OnAssetRenamed(oldFs.string(), newFs.string(), isDir);
+		TextureLibiary::OnAssetRenamed(oldFs.string(), newFs.string(), isDir);
+		My_map::OnAssetRenamed(oldFs.string(), newFs.string(), isDir);
+		TextureViewerPanel::OnAssetRenamed(oldFs.string(), newFs.string(), isDir);
+		CubemapViewerPanel::OnAssetRenamed(oldFs.string(), newFs.string(), isDir);
+		ModelEditorPanel::OnAssetRenamed(oldFs.string(), newFs.string(), isDir);
+
+		if (isDir)
+		{
+			std::string curDir = m_CurrentDirectory.string();
+			if (Engine::AssetDatabase::RemapPath(curDir, oldFs.string(), newFs.string(), true))
+				m_CurrentDirectory = curDir;
+		}
+
+		Info_Core("Renamed asset: {0} -> {1}", oldPath, newFs.string());
 		SyncRegistry();
 		RefreshCurrentDirectory();
+
+		const std::string renamedNorm = Engine::AssetDatabase::NormalizePath(newFs);
+		for (size_t i = 0; i < m_CurrentAssets.size(); ++i)
+		{
+			if (Engine::AssetDatabase::NormalizePath(m_CurrentAssets[i].path) == renamedNorm)
+			{
+				m_SelectedIndex = static_cast<int>(i);
+				break;
+			}
+		}
+		return true;
 	}
 	catch (const std::exception& e)
 	{
+		error = e.what();
 		Error_Core("Failed to rename asset: {0}", e.what());
+		return false;
 	}
 }
 

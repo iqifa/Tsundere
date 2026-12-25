@@ -29,6 +29,7 @@ std::unordered_map<uint64_t, AssetRecord> s_Records;
 std::unordered_set<std::string> s_Unreviewed;
 // Content revisions by uid; survives Sync because uids are stable.
 std::unordered_map<uint64_t, uint64_t> s_ContentRevisions;
+std::filesystem::path s_LastRoot;
 std::shared_mutex s_Mutex;
 
 std::string Trim(std::string text)
@@ -490,9 +491,53 @@ std::string AssetDatabase::NormalizePath(const std::filesystem::path& path)
 	return absolute.lexically_normal().string();
 }
 
+bool AssetDatabase::RemapPath(std::string& path, const std::string& oldPath,
+	const std::string& newPath, bool isDirectory)
+{
+	if (path.empty() || oldPath.empty() || newPath.empty())
+		return false;
+
+	auto toLower = [](std::string s) {
+		std::transform(s.begin(), s.end(), s.begin(),
+			[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+		return s;
+	};
+	auto stripTrailingSep = [](std::string& s) {
+		while (s.size() > 3 && (s.back() == '\\' || s.back() == '/'))
+			s.pop_back();
+	};
+
+	std::string candNorm = NormalizePath(path);
+	std::string oldNorm = NormalizePath(oldPath);
+	std::string newNorm = NormalizePath(newPath);
+	stripTrailingSep(candNorm);
+	stripTrailingSep(oldNorm);
+	stripTrailingSep(newNorm);
+
+	const std::string candLower = toLower(candNorm);
+	const std::string oldLower = toLower(oldNorm);
+
+	if (candLower == oldLower)
+	{
+		path = newNorm;
+		return true;
+	}
+
+	if (isDirectory && candLower.size() > oldLower.size() &&
+		candLower.compare(0, oldLower.size(), oldLower) == 0 &&
+		(candLower[oldLower.size()] == '\\' || candLower[oldLower.size()] == '/'))
+	{
+		path = newNorm + candNorm.substr(oldNorm.size());
+		return true;
+	}
+
+	return false;
+}
+
 void AssetDatabase::Sync(const std::filesystem::path& root)
 {
 	std::unique_lock lock(s_Mutex);
+	s_LastRoot = root;
 	std::unordered_map<uint64_t, AssetRecord> next;
 	std::unordered_set<std::string> nextUnreviewed;
 	std::error_code ec;
@@ -511,6 +556,17 @@ void AssetDatabase::Sync(const std::filesystem::path& root)
 
 	s_Records.swap(next);
 	s_Unreviewed.swap(nextUnreviewed);
+}
+
+void AssetDatabase::Resync()
+{
+	std::filesystem::path root;
+	{
+		std::shared_lock lock(s_Mutex);
+		root = s_LastRoot;
+	}
+	if (!root.empty())
+		Sync(root);
 }
 
 std::vector<uint32_t> AssetDatabase::DisabledSubmeshes(const std::filesystem::path& model)

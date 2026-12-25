@@ -215,13 +215,14 @@ public:
 		dlduo.InvViewProjNoTrans = glm::inverse(frameCamera.JitteredViewProj);
 		dlduo.View = frameCamera.View;
 		auto* surfelGI = m_SurfelGI.id != InvalidResourceId ? context.GetTexture(m_SurfelGI) : nullptr;
-		dlduo.ViewPos = glm::vec4(currentcamera->getpos(), surfelGI ? 1.0f : 0.0f);
+		const bool directOnly = m_FrameData->RasterDirectOnly;
+		dlduo.ViewPos = glm::vec4(currentcamera->getpos(), surfelGI && !directOnly ? 1.0f : 0.0f);
 		dlduo.ViewportSize = { static_cast<float>(m_Width), static_cast<float>(m_Height) };
 		dlduo.Near = currentcamera->getNear();
 		dlduo.Far = currentcamera->getFar();
 		dlduo.LightCount = static_cast<float>(lights.size());
 		const bool useMultiBounce = m_UsingGTAO && m_FrameData->AOMultiBounceEnabled;
-		dlduo.Ambient = glm::vec4(ambient, useMultiBounce ? 1.0f : 0.0f);
+		dlduo.Ambient = glm::vec4(directOnly ? glm::vec3(0) : ambient, useMultiBounce ? 1.0f : 0.0f);
 
 		const bool iblReady = m_FrameData && m_FrameData->IBLEnabled && m_FrameData->IBL.IsBaked();
 		const auto& iblMaps = m_FrameData->IBL.GetMaps();
@@ -229,7 +230,7 @@ public:
 			? static_cast<float>(iblMaps.prefilteredMipLevels - 1u)
 			: 0.0f;
 		dlduo.IBLParams = glm::vec4(
-			iblReady ? m_FrameData->IBLIntensity : 0.0f,
+			iblReady && !directOnly ? m_FrameData->IBLIntensity : 0.0f,
 			maxPrefilterLod,
 			m_FrameData ? m_FrameData->IBLDiffuseWeight : 1.0f,
 			m_FrameData ? m_FrameData->IBLSpecularWeight : 1.0f);
@@ -1203,7 +1204,7 @@ public:
 				if (!reflection.Transparent && reflection.RenderPass == MaterialRenderPass::Forward)
 					m_Renderer.Draw(cmd, *mesh, material, model, previous, textures);
 			});
-		if (!m_FrameData->SurfelGIActive)
+		if (!m_FrameData->SurfelGIActive && !m_FrameData->RasterDirectOnly)
 			m_Lightmap.Draw(*m_Scene, cmd, m_FrameData->Camera.JitteredViewProj,
 				m_Renderer.DefaultTexture(), false);
 	}

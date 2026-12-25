@@ -69,7 +69,7 @@ void main()
 
     vec2 uv = (vec2(pixel) + 0.5) / u_ViewportSize;
     vec3 worldPos = GBufferWorldPosition(uv, depth, u_InvViewProjNoTrans);
-    Surface surf = MakePBRSurface(worldPos, g.normal, u_ViewPos.xyz - worldPos, g.baseColor, g.metallic);
+    Surface surf = MakeDeferredSurface(worldPos, g, u_ViewPos.xyz, depth, u_InvViewProjNoTrans);
 
     float screenAO = texture(u_SSAO, uv).r;
     float combinedAO = g.ao * screenAO;

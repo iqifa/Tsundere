@@ -68,7 +68,7 @@ void main()
     vec2 uv = gl_FragCoord.xy / u_ViewportSize;
     vec3 worldPos = GBufferWorldPosition(uv, depth, u_InvViewProjNoTrans);
     GBufferSurface g = ReadGBuffer(pixel);
-    Surface surf = MakePBRSurface(worldPos, g.normal, u_ViewPos.xyz - worldPos, g.baseColor, g.metallic);
+    Surface surf = MakeDeferredSurface(worldPos, g, u_ViewPos.xyz, depth, u_InvViewProjNoTrans);
 
     float visibility = RasterShadowVisibility(v_LightIndex, lights[v_LightIndex], surf, pixel);
     vec3 contrib = visibility * EvaluateSimpleLight(lights[v_LightIndex], surf, g.roughness);

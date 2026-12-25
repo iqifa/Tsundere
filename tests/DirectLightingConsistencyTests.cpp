@@ -106,6 +106,22 @@ static void Close(glm::vec3 a,glm::vec3 b,float relative,const char* label) {
 }
 static void TestCascadeFit()
 {
+    // A tall atrium can have a nearby floor and an off-screen roof hundreds
+    // of units upstream. Both must be present in the same light projection.
+    const auto camera = glm::perspectiveRH_ZO(glm::radians(45.f), 1.2f, 0.1f, 1000.f);
+    const auto large = DirectionalCSM::FitCamera(glm::mat4(1), camera, 0.1f, 1000.f, {0,-1,0}, 1024, 0.f);
+    Require(std::abs(large.farDepth.w - 1000.f) < 0.01f && large.farDepth.x < 10.f, "Camera CSM range");
+    for (float distance : {4.f, 35.f, 150.f, 350.f})
+    {
+        int i = 0;
+        while (i < 3 && distance > large.farDepth[i]) ++i;
+        auto floorPos = large.viewProj[i] * glm::vec4(0, 0, -distance, 1);
+        auto roofPos = large.viewProj[i] * glm::vec4(0, 250, -distance, 1);
+        Require(roofPos.z > 0 && roofPos.z < floorPos.z && floorPos.z < 1 &&
+            glm::length(glm::vec2(roofPos - floorPos)) < 1e-5f, "CSM lost off-screen roof");
+    }
+    const auto capped = DirectionalCSM::FitCamera(glm::mat4(1), camera, 0.1f, 1000.f, {0,-1,0}, 1024, 50.f);
+    Require(std::abs(capped.farDepth.w - 50.f) < 0.001f, "Explicit CSM range");
     const auto view = glm::lookAtRH(glm::vec3(3, 7, -4), glm::vec3(-1, 0, 2), glm::vec3(0, 1, 0));
     const auto inverseView = glm::inverse(view);
     for (bool zeroToOne : {false, true})
@@ -478,7 +494,7 @@ int main() { try {
         const glm::vec3 p2 =  half * t1 + half * t2;
         const glm::vec3 p3 = -half * t1 + half * t2;
         const glm::vec3 slopeQuad[6] = {p0, p1, p2, p0, p2, p3};
-        const glm::vec3 blockerQuad[6] = {
+        glm::vec3 blockerQuad[6] = {
             {-1,-1,0.5f}, {1,-1,0.5f}, {1,1,0.5f},
             {-1,-1,0.5f}, {1, 1,0.5f}, {-1,1,0.5f}
         };
@@ -562,6 +578,22 @@ int main() { try {
         renderSlopeAtlas(true);
         const glm::vec3 blockedSlope = evalSlopeDeferred(true);
         Close(blockedSlope, glm::vec3(0.f), 0.001f, "CSM occluder shadow on sloped receiver");
+
+        // A parallel blocker closer than the old multi-texel normal offset.
+        for (int i = 0; i < 6; ++i)
+            blockerQuad[i] = slopeQuad[i] + glm::vec3(0, 0, 0.03f);
+        renderSlopeAtlas(true);
+        Close(evalSlopeDeferred(true), glm::vec3(0.f), 0.001f, "CSM close parallel blocker");
+
+        // A receiver beyond the old fixed 50-unit cutoff must still sample the atlas.
+        slopeCSM = DirectionalCSM::FitCamera(glm::lookAtRH(glm::vec3(0,0,150), glm::vec3(0), glm::vec3(0,1,0)),
+            glm::perspectiveRH_NO(glm::radians(45.f), 1.2f, 0.1f, 1000.f), 0.1f, 1000.f, {0,0,-1}, slopeTile, 0.f);
+        for (int i = 0; i < 4; ++i)
+            slopeCSM.atlasUV[i] = {0.5f, 0.5f, 0.5f * (i % 2), 0.5f * (i / 2)};
+        for (int i = 0; i < 6; ++i)
+            blockerQuad[i] = 40.f * slopeQuad[i] + glm::vec3(0, 0, 250);
+        renderSlopeAtlas(true);
+        Close(evalSlopeDeferred(true), glm::vec3(0.f), 0.001f, "CSM distant indoor receiver");
 
         glDeleteBuffers(1, &svp); glDeleteBuffers(1, &svbo); glDeleteVertexArrays(1, &svao);
         glDeleteFramebuffers(1, &sfbo); glDeleteTextures(1, &sdepth); glDeleteProgram(shadowProg);

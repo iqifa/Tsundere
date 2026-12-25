@@ -1,4 +1,5 @@
 #include "Material.h"
+#include "Core/Assets/AssetDatabase.h"
 #include "Core/MaterialResourcePath.h"
 #include "Platform/RHI/RHITextureLibrary.h"
 #include "Debug/Debug.h"
@@ -6,6 +7,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <mutex>
 #include <sstream>
@@ -82,6 +84,31 @@ void Material::ReplaceTexture(const RHITexture2D* oldTexture, const Ref<RHITextu
 	// Materials are only destroyed on the main thread, so the pointers stay valid.
 	for (const auto& [material, name] : uses)
 		material->SetTexture(name, newTexture);
+}
+
+size_t Material::OnAssetRenamed(const std::string& oldPath, const std::string& newPath, bool isDirectory)
+{
+	std::vector<std::pair<Material*, std::string>> matched;
+	{
+		std::lock_guard lock(InstanceMutex());
+		for (Material* material : Instances())
+		{
+			std::string remapped = material->m_AssetPath;
+			if (AssetDatabase::RemapPath(remapped, oldPath, newPath, isDirectory))
+				matched.emplace_back(material, std::move(remapped));
+		}
+	}
+
+	for (auto& [material, remapped] : matched)
+	{
+		material->m_AssetPath = remapped;
+		if (!isDirectory)
+		{
+			material->m_Name = std::filesystem::path(remapped).stem().string();
+			material->Serialize(remapped);
+		}
+	}
+	return matched.size();
 }
 
 Material& Material::operator=(const Material& other)
