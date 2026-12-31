@@ -6,7 +6,7 @@
 // 1 RGBA8_UNORM: linear baseColor + AO. 2 RG16F: metallic + perceptual roughness.
 // 3 RG16F: (current - previous) unjittered NDC.xy * 0.5.
 // 4 RGBA16F: linear HDR emissive RGB + shading complexity tier (0 simple, 1 complex).
-// Depth D24S8: device [0,1], reconstruct using inverse jittered VP.
+// Depth D32F_S8: near 1, far/clear 0, reconstruct using inverse jittered VP.
 // Stencil bits: bit0 = Lit (0x01), bit1 = Complex (0x02), bit7 = LocalLightVolume (0x80).
 const int TS_DEFAULT_LIT = 0;
 const int TS_UNLIT = 1;

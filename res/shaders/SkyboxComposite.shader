@@ -31,12 +31,12 @@ void main() {
     float coverage = clamp(surface.a,0.0,1.0);
     float depth = texelFetch(sceneDepth,pixel,0).r;
     // Fully covered geometry never samples the sky. At silhouettes depth alone
-    // cannot represent MSAA/TAA coverage, including partial coverage at depth 1.
-    if (depth < 1.0 && coverage >= 1.0) {
+    // cannot represent MSAA/TAA coverage, including partial coverage at clear depth.
+    if (depth > 0.0 && coverage >= 1.0) {
         color = vec4(surface.rgb,1);
         return;
     }
-    vec4 direction = inverseSkyViewProj * vec4(uv * 2.0 - 1.0,1,1);
+    vec4 direction = inverseSkyViewProj * vec4(uv * 2.0 - 1.0, 0.0, 1.0);
     vec3 skyRadiance = previewParams.y > 0.5
         ? textureLod(sky, direction.xyz, previewParams.x).rgb
         : SampleSkyboxLinear(sky, direction.xyz);

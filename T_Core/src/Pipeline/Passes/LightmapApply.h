@@ -110,7 +110,7 @@ class LightmapApply
         bool allLeft = true, allRight = true, allBottom = true, allTop = true;
         bool allNear = true, allFar = true, allOrtho = true;
         float minW = std::numeric_limits<float>::max();
-        float minZ = std::numeric_limits<float>::max();
+        float maxZ = std::numeric_limits<float>::lowest();
         for (int i = 0; i < 8; ++i)
         {
             const glm::vec3 corner(
@@ -122,15 +122,15 @@ class LightmapApply
             allRight  &= (c.x >  c.w);
             allBottom &= (c.y < -c.w);
             allTop    &= (c.y >  c.w);
-            allNear   &= (c.z < -c.w);
-            allFar    &= (c.z >  c.w);
+            allNear   &= (c.z > c.w);
+            allFar    &= (c.z < 0.0f);
             allOrtho  &= (std::abs(c.w - 1.0f) < 1e-4f);
             minW = std::min(minW, c.w);
-            minZ = std::min(minZ, c.z);
+            maxZ = std::max(maxZ, c.z);
         }
         if (allLeft || allRight || allBottom || allTop || allNear || allFar)
             return false;
-        outPriority = allOrtho ? minZ : std::max(minW, 0.0f);
+        outPriority = allOrtho ? 1.0f - maxZ : std::max(minW, 0.0f);
         return true;
     }
 

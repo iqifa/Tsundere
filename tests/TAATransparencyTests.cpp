@@ -60,7 +60,7 @@ static void TestWaterRefraction() {
     constexpr float u = (x + 0.5f) / width, sigma = 0.55f;
     const glm::vec3 normal(0,0,1);
     glm::vec3 p(2*u-1, 0, -1);
-    const glm::mat4 vp = glm::perspective(glm::radians(90.f), 1.f, 0.1f, 10.f);
+    const glm::mat4 vp = glm::perspectiveRH_ZO(glm::radians(90.f), 1.f, 10.f, 0.1f);
     const glm::mat4 identity(1);
     glm::mat4 camera[] = {vp, vp, vp};
     GLuint program = Program("res/shaders/Water.shader");
@@ -120,7 +120,7 @@ static void TestWaterRefraction() {
             float d = colors[i].x < split ? left : right;
             glm::vec4 clip = vp * glm::vec4(0,0,-1-d,1);
             for (int y=0;y<height;++y)
-                depths[y*width+i] = 0.5f + 0.5f * clip.z / clip.w;
+                depths[y*width+i] = clip.z / clip.w;
         }
         glTexSubImage2D(GL_TEXTURE_2D,0,0,0,width,height,GL_DEPTH_COMPONENT,GL_FLOAT,depths.data());
         glDrawArrays(GL_TRIANGLES,0,3);
@@ -259,10 +259,11 @@ try {
     }
     Require(glfwInit(), "GLFW init");
     glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4); glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4); glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 5);
     auto* window = glfwCreateWindow(8,8,"TAA depth tests",nullptr,nullptr);
     Require(window, "GL context"); glfwMakeContextCurrent(window);
     glewExperimental=GL_TRUE; Require(glewInit()==GLEW_OK,"GLEW"); glGetError();
+    glClipControl(GL_LOWER_LEFT, GL_ZERO_TO_ONE);
     TestWaterRefraction();
     GLuint program=Program("res/shaders/TAA.shader"); glUseProgram(program);
     GLuint vao,vbo,ubo,fbo; glGenVertexArrays(1,&vao); glBindVertexArray(vao);
@@ -274,22 +275,26 @@ try {
     std::array<float,8*8> depths{};
     for(int y=0;y<8;++y) for(int x=0;x<8;++x) {
         int p=y*8+x; colors[p*4]=float(x)/8; colors[p*4+3]=1;
-        depths[p]=(x<4?0.25f:1.0f);
+        depths[p]=(x<4?0.75f:0.0f);
     }
     GLuint source=Texture(GL_RGBA32F,8,8,GL_RGBA,colors.data());
-    std::array<float,8*8*4> zeros{};
-    GLuint velocity=Texture(GL_RGBA32F,8,8,GL_RGBA,zeros.data());
+    // Motion at the closest edge reprojects the adjacent sky pixel offscreen.
+    std::array<float,8*8*4> motion{};
+    for(int y=0;y<8;++y) motion[(y*8+3)*4]=2.f;
+    GLuint velocity=Texture(GL_RGBA32F,8,8,GL_RGBA,motion.data());
     GLuint depth=Texture(GL_DEPTH_COMPONENT32F,8,8,GL_DEPTH_COMPONENT,depths.data());
     GLuint output=Texture(GL_RGBA32F,8,8);
-    GLuint outputDepth=Texture(GL_DEPTH_COMPONENT32F,8,8,GL_DEPTH_COMPONENT);
+    GLuint outputDepth; glGenTextures(1,&outputDepth); glBindTexture(GL_TEXTURE_2D,outputDepth);
+    glTexStorage2D(GL_TEXTURE_2D,1,GL_DEPTH32F_STENCIL8,8,8);
     glGenFramebuffers(1,&fbo); glBindFramebuffer(GL_FRAMEBUFFER,fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,output,0);
-    glFramebufferTexture2D(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_TEXTURE_2D,outputDepth,0);
+    glFramebufferTexture2D(GL_FRAMEBUFFER,GL_DEPTH_STENCIL_ATTACHMENT,GL_TEXTURE_2D,outputDepth,0);
     Require(glCheckFramebufferStatus(GL_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE,"TAA framebuffer");
     GLuint inputs[]={source,source,velocity,depth};
     for(int i=0;i<4;++i) {glActiveTexture(GL_TEXTURE10+i); glBindTexture(GL_TEXTURE_2D,inputs[i]);}
     glGenBuffers(1,&ubo); glBindBuffer(GL_UNIFORM_BUFFER,ubo); glBindBufferBase(GL_UNIFORM_BUFFER,0,ubo);
     glViewport(0,0,8,8); glEnable(GL_DEPTH_TEST); glDepthFunc(GL_ALWAYS); glDepthMask(GL_TRUE);
+    glClearDepth(0.0); glClear(GL_DEPTH_BUFFER_BIT);
     // Signed offsets cross a silhouette; zero verifies the unjittered grid.
     for(float jitter : {-0.75f,0.0f,0.75f}) {
         std::array<float,36> params{};
@@ -329,11 +334,13 @@ try {
         float result[4]{}, depthAtWater=0;
         glReadPixels(5,3,1,1,GL_RGBA,GL_FLOAT,result);
         glReadPixels(5,3,1,1,GL_DEPTH_COMPONENT,GL_FLOAT,&depthAtWater);
-        Require(depthAtWater==1.0f && result[3]==coverage,"TAA changed sky depth or water coverage");
+        Require(depthAtWater==0.0f && result[3]==coverage,"TAA changed sky depth or water coverage");
         if(coverage>0.0f)
             Require(result[0]>colors[p]+0.01f && result[0]<=previous[p]+1e-5f,"TAA skipped water over clear depth");
         else
             Require(std::abs(result[0]-colors[p])<1e-5f,"Uncovered sky retained history");
+        glReadPixels(4,3,1,1,GL_RGBA,GL_FLOAT,result);
+        Require(std::abs(result[0]-colors[(3*8+4)*4])<1e-5f,"TAA ignored closest reversed-Z motion");
         Require(glGetError()==GL_NO_ERROR,"TAA coverage readback GL error");
     }
     glfwDestroyWindow(window); glfwTerminate();

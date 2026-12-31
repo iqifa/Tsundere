@@ -43,7 +43,7 @@ static Ref<RHITexture2D> Texture(Format format, unsigned samples, unsigned size)
 static void Check(unsigned samples, unsigned size) {
     auto color=Texture(Format::RGBA8_UNORM,samples,size);
     auto velocity=Texture(Format::RG16F,samples,size);
-    auto depth=Texture(Format::D24_UNORM_S8_UINT,samples,size);
+    auto depth=Texture(Format::D32_SFLOAT_S8_UINT,samples,size);
     Require(color->GetSampleCount()==samples,"Sample count discarded");
     FramebufferViewDesc desc; desc.width=desc.height=size;
     desc.colorAttachments={color.get(),velocity.get()}; desc.depthAttachment=depth.get();
@@ -52,14 +52,15 @@ static void Check(unsigned samples, unsigned size) {
     fb->Bind(); Require(glCheckFramebufferStatus(GL_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE,"MSAA FBO incomplete");
     auto outColor=Texture(Format::RGBA8_UNORM,1,size);
     auto outVelocity=Texture(Format::RG16F,1,size);
-    auto outDepth=Texture(Format::D24_UNORM_S8_UINT,1,size);
+    auto outDepth=Texture(Format::D32_SFLOAT_S8_UINT,1,size);
     GLCommandBuffer cmd;
     for(int frame=0; frame<2; ++frame) {
         RenderPassBeginInfo info; info.colorAttachments.resize(2);
         for(auto& c:info.colorAttachments)c.loadOp=AttachmentLoadOp::Clear;
         info.colorAttachments[0].clearValue={0.25f,0.5f,0.75f,1};
         info.colorAttachments[1].clearValue={-0.125f,0.25f,0,0};
-        info.hasDepth=true; info.depth.loadOp=AttachmentLoadOp::Clear; info.depth.clearDepth=0.375f;
+        info.hasDepth=true; info.depth.loadOp=AttachmentLoadOp::Clear;
+        info.depth.clearDepth=frame == 0 ? 0.375f : 0.0f;
         if(samples>1) {
             info.colorAttachments[0].resolveTarget=outColor.get();
             info.colorAttachments[1].resolveTarget=outVelocity.get();
@@ -80,7 +81,7 @@ static void Check(unsigned samples, unsigned size) {
         Require(std::abs(pixels[(size*size-1)*2]+0.125f)<0.001f,"Velocity resolve wrong");
         (samples>1?outDepth:depth)->Bind(0);
         glGetTexImage(GL_TEXTURE_2D,0,GL_DEPTH_COMPONENT,GL_FLOAT,pixels.data());
-        Require(std::abs(pixels[size*size-1]-0.375f)<0.001f,"Depth resolve wrong");
+        Require(pixels[size*size-1]==info.depth.clearDepth,"Depth resolve wrong");
         Require(glGetError()==GL_NO_ERROR,"GL readback error");
     }
     color->Resize(size+4,size+4);
@@ -89,9 +90,10 @@ static void Check(unsigned samples, unsigned size) {
 int main() {
  try {
     Engine::Log::Init(); Require(glfwInit(),"GLFW init");
-    glfwWindowHint(GLFW_VISIBLE,GLFW_FALSE); glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR,4); glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR,3);
+    glfwWindowHint(GLFW_VISIBLE,GLFW_FALSE); glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR,4); glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR,5);
     auto* window=glfwCreateWindow(64,64,"Resolve tests",nullptr,nullptr); Require(window,"GL context");
     glfwMakeContextCurrent(window); glewExperimental=GL_TRUE; Require(glewInit()==GLEW_OK,"GLEW"); GLClearError();
+    glClipControl(GL_LOWER_LEFT, GL_ZERO_TO_ONE);
     for(auto size:{16u,32u}) for(auto samples:{1u,4u}) Check(samples,size);
     glfwDestroyWindow(window); glfwTerminate();
     std::cout << "PASS: OpenGL 1x/4x scene color, velocity, depth, repeated frames, scissor, resize\n";

@@ -314,6 +314,8 @@ bool PathTraceScene::UpdateMaterials()
 		[](const GPUMaterial& m) { return m.type == MaterialWater; });
 	m_HasCutout = std::any_of(materials.begin(), materials.end(),
 		[](const GPUMaterial& m) { return m.flags != 0u; });
+	m_HasEmission = std::any_of(materials.begin(), materials.end(),
+		[](const GPUMaterial& m) { return glm::any(glm::greaterThan(glm::vec3(m.emission), glm::vec3(0))); });
 	m_Materials = std::move(materials);
 	UploadArray(m_MaterialBuffer, m_MaterialCapacity, m_Materials);
 	return true;
@@ -329,6 +331,8 @@ bool PathTraceScene::UpdateLights(const Scene& scene)
 		(lights.empty() || std::memcmp(lights.data(), m_Lights.data(), lights.size() * sizeof(GPULight)) == 0);
 	if (same)
 		return false;
+	m_HasActiveLights = std::any_of(lights.begin(), lights.end(),
+		[](const GPULight& light) { return light.colorIntensity.w > 0.0f; });
 	m_Lights = std::move(lights);
 	UploadArray(m_LightBuffer, m_LightCapacity, m_Lights);
 	++m_LightRevision;

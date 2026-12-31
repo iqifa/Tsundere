@@ -11,11 +11,11 @@ void main()
     uint id = gl_GlobalInvocationID.x;
     if (id == 5u)
     {
-        // Infinite perspective, near 0.1, eye 32 units above a flat receiver.
+        // Infinite reversed perspective, near 0.1, eye 32 units above a flat receiver.
         mat4 invVP = mat4(1);
-        invVP[2] = vec4(0, 0, -320, -10);
-        invVP[3] = vec4(0, 0, 319, 10);
-        float depth = 1.0 - 0.1 / 32.0 + float(gl_GlobalInvocationID.y % 3u) / 16777215.0;
+        invVP[2] = vec4(0, 0, 320, 10);
+        invVP[3] = vec4(0, 0, -1, 0);
+        float depth = uintBitsToFloat(floatBitsToUint(0.1 / 32.0) - gl_GlobalInvocationID.y % 3u);
         vec3 world = GBufferWorldPosition(vec2(0.5), depth, invVP);
         GBufferSurface g = DefaultGBufferSurface();
         g.normal = vec3(0,0,1);

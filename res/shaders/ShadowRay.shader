@@ -1,5 +1,6 @@
 #shader compute
 #version 430 core
+#include "include/ScreenSpaceCommon.glsl"
 
 layout(local_size_x = 8, local_size_y = 8) in;
 
@@ -123,13 +124,6 @@ bool traceShadowRay(vec3 ro, vec3 rd, float tMax)
 	return false;
 }
 
-vec3 getWorldPos(vec2 uv, float depth)
-{
-	vec4 clip = vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
-	vec4 world = u_InvViewProj * clip;
-	return world.xyz / world.w;
-}
-
 void main()
 {
 	ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
@@ -139,13 +133,13 @@ void main()
 	vec2 uv = (vec2(pixel) + 0.5) / u_Resolution;
 	float depth = texture(u_DepthTex, uv).r;
 
-	if (depth >= 0.9999)
+	if (depth <= 0.0)
 	{
 		imageStore(u_ShadowMask, pixel, vec4(1.0));
 		return;
 	}
 
-	vec3 worldPos = getWorldPos(uv, depth);
+	vec3 worldPos = ReconstructWorldPosition(uv, depth, u_InvViewProj);
 	vec3 ro = worldPos + u_LightDir.xyz * 0.01;
 
 	float shadow = traceShadowRay(ro, u_LightDir.xyz, u_LightDistance) ? 0.0 : 1.0;

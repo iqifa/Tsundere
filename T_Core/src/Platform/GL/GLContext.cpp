@@ -56,6 +56,7 @@ void GLContext::Init(GLFWwindow* window)
     Info_Core("OpenGL Version: {}", (const char*)glGetString(GL_VERSION));
 
     // Global GL state
+    GLCall(glClipControl(GL_LOWER_LEFT, GL_ZERO_TO_ONE));
     GLCall(glEnable(GL_DEPTH_TEST));
     GLCall(glEnable(GL_STENCIL_TEST));
     GLCall(glEnable(GL_BLEND));

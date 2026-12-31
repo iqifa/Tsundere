@@ -25,6 +25,7 @@
 
 namespace
 {
+    constexpr int DepthPreview = 7;
     constexpr int SurfelDiskPreview = 11;
     constexpr const char* PreviewLabels[] = {"Final color", "Scene color (before post)", "World normal + model",
         "Base color + AO", "Metallic / roughness", "Velocity", "Emissive", "Depth", "SSAO", "GTAO",
@@ -398,7 +399,7 @@ void VulkanExampleLayer::DrawViewportPreviewControls()
 		if (ImGui::Combo("##Output", &m_ViewportOutput, PreviewLabels, IM_ARRAYSIZE(PreviewLabels)))
 		{
 			changed = true;
-			const auto isSingleChannel = [](int output) { return output == 7 || output == 8 || output == 9; };
+			const auto isSingleChannel = [](int output) { return output == DepthPreview || output == 8 || output == 9; };
 			if (isSingleChannel(m_ViewportOutput) && !isSingleChannel(prevOutput))
 				m_ViewportChannel = 2; // R channel as grayscale
 			else if (!isSingleChannel(m_ViewportOutput) && isSingleChannel(prevOutput) && m_ViewportChannel == 2)
@@ -424,8 +425,12 @@ void VulkanExampleLayer::DrawViewportPreviewControls()
 			ImGui::TextWrapped("%s", HeatmapLegends[m_ViewportOutput - SurfelDiskPreview - 1]);
 		}
 		field("Display range");
-		changed |= ImGui::DragFloat2("##DisplayRange", &m_ViewportRange.x, 0.01f);
-		ImGui::SetItemTooltip("Maps these values to black and white. Use -1 to 1 for signed data.");
+		const bool depth = m_ViewportOutput == DepthPreview && !fallback;
+		changed |= ImGui::DragFloat2("##DisplayRange", &m_ViewportRange.x, depth ? 0.0001f : 0.01f,
+			0.0f, 0.0f, depth ? "%.6f" : "%.3f");
+		ImGui::SetItemTooltip(depth
+			? "Raw reversed depth. Near is 1, far and sky are 0. Lower the white point to inspect distant surfaces."
+			: "Maps these values to black and white. Use -1 to 1 for signed data.");
 		ImGui::EndTable();
 	}
 

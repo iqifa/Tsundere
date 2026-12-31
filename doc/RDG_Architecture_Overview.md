@@ -443,12 +443,14 @@ RDG 之所以能同时顺畅跑在 OpenGL 4.5 和 Vulkan 1.3 上，核心在于�
 
 ## 6. 现有 Pass 管线数据流梳理
 
+Vulkan 和 OpenGL 都使用 `[0, 1]` 的 NDC 深度范围。主相机使用 `D32_SFLOAT_S8_UINT` 和 Reversed-Z，近平面为 1，远平面和清屏值为 0。深度测试使用 `Greater`，复用预通道深度时使用 `GreaterEqual`。方向光级联阴影和局部光阴影图保留标准深度，近平面为 0，远平面和清屏值为 1，深度测试使用 `Less`。
+
 目前在 `VulkanExampleLayer`（默认启用的新 RDG 管线）中，通过 `RenderPassRegistry` 自动注册了以下 V2 Pass：
 
 | Pass 类名 | 注册名 | 分类 | 优先级 | 默认启用 | 读取资源 (Inputs) | 创建/输出资源 (Outputs) |
 | :--- | :--- | :--- | :---: | :---: | :--- | :--- |
 | `ShadowMapPass` | `"ShadowMap"` | `"Base"` | 10 | **是 (`true`)** | 场景 `Light` (Spot/Point) | `"ShadowMap.Depth"` (`D24S8`), `"ShadowMap.ShadowVis"` (`RGBA8`, Exported)，并写入 `RGFrameData::ShadowSlots` |
-| `GbufferPass` | `"Gbuffer"` | `"Base"` | 11 | **是 (`true`)** | `"ShadowMap.Depth"` | `"Gbuffer.Normal"` (Slot 0, `RGBA16F`), `"Gbuffer.SceneColor"` (Slot 1, `RGBA8`), `"Gbuffer.Specular"` (Slot 2, `RGBA8`), `"Gbuffer.Velocity"` (Slot 3, `RG16F`), `"Gbuffer.Depth"` (`D24S8`) |
+| `GbufferPass` | `"Gbuffer"` | `"Base"` | 11 | **是 (`true`)** | `"ShadowMap.Depth"` | `"Gbuffer.Normal"` (Slot 0, `RGBA16F`), `"Gbuffer.SceneColor"` (Slot 1, `RGBA8`), `"Gbuffer.Specular"` (Slot 2, `RGBA8`), `"Gbuffer.Velocity"` (Slot 3, `RG16F`), `"Gbuffer.Depth"` (`D32FS8`) |
 | `DeferredLightPass` | `"DeferredLight"` | `"Base"` | 12 | **是 (`true`)** | `"Gbuffer.SceneColor"`, `"Gbuffer.Velocity"`, `"Gbuffer.Depth"`, `"Gbuffer.Normal"`, `"Gbuffer.Specular"` | `"DeferredLight.Light"` (Slot 0, `RGBA8`, Exported) |
 | `GeometryPassV2` | `"Geometry"` | `"Base"` | 10 | 否 (`false`) | `"ShadowMap.Depth"` | 支持 MSAA 自动 Resolve：`"Geometry.SceneColor"` (Slot 0), `"Geometry.Velocity"` (Slot 1), `"Geometry.Depth"` |
 | `TAAPassV2` | `"TAA"` | `"PostProcess"` | 60 | 否 (`false`) | `"Geometry.SceneColor"`, `"Geometry.Velocity"`, `"Geometry.Depth"` | `"TAA.Output"` (骨架示例) |

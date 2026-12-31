@@ -22,7 +22,7 @@ void main()
         return;
     ivec2 p = ivec2(pixel);
     float depth = texelFetch(u_Depth, p, 0).r;
-    if (depth >= 1.0)
+    if (depth <= 0.0)
         return;
     vec4 packedNormal = texelFetch(u_GBufferNormal, p, 0);
     if (int(round(packedNormal.w)) == TS_UNLIT || dot(packedNormal.xyz, packedNormal.xyz) < 1e-6)

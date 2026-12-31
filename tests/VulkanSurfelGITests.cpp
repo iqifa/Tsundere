@@ -162,7 +162,9 @@ namespace
             auto* atlas = diagnose && m_Atlas.id != InvalidResourceId ? context.GetTexture(m_Atlas) : nullptr;
             Check(!diagnose || atlas, "Surfel depth atlas unavailable");
             m_Set->BindTexture(12, atlas ? atlas : deferred, 12);
-            m_Set->BindTexture(13, context.GetTexture(m_Depth), 13);
+            auto* depth = context.GetTexture(m_Depth);
+            Check(depth && depth->GetFormat() == Format::D32_SFLOAT_S8_UINT, "Expected D32FS8 camera depth");
+            m_Set->BindTexture(13, depth, 13);
             m_Set->BindTexture(14, checkProbes && diagnose ? context.GetTexture(m_Probes) : deferred, 14);
             auto* indirect = diagnose ? context.GetBuffer(m_Indirect) : nullptr;
             Check(!diagnose || indirect, "Missing indirect dispatch arguments");
@@ -301,8 +303,8 @@ namespace
         SceneCamera camera(glm::vec3(0, 0, 2));
         currentcamera = &camera;
         glm::mat4 view = glm::lookAtRH(camera.getpos(), glm::vec3(0), glm::vec3(0, 1, 0));
-        glm::mat4 projection = glm::orthoRH_ZO(-1.f, 1.f, -1.f, 1.f, 0.1f, 10.f);
-        Check((projection * view * glm::vec4(0, 0, 3, 1)).z < 0.0f, "Reflector is inside the camera frustum");
+        glm::mat4 projection = glm::orthoRH_ZO(-1.f, 1.f, -1.f, 1.f, 10.f, 0.1f);
+        Check((projection * view * glm::vec4(0, 0, 3, 1)).z > 1.0f, "Reflector is inside the camera frustum");
 
         auto shared = CreateRef<RGFrameData>();
         shared->IBLEnabled = false;
@@ -475,7 +477,7 @@ namespace
             surfel->SetMultiBounce(false);
             readback->region = ReadbackPass::Region::Full;
             setup(true, false, false, true);
-            projection = glm::perspectiveRH_ZO(glm::radians(45.0f), 1.0f, 0.03f, 10.0f);
+            projection = glm::perspectiveRH_ZO(glm::radians(45.0f), 1.0f, 10.0f, 0.03f);
             for (int i = 0; i < 48; ++i)
             {
                 const auto eye = corner + glm::mix(glm::vec3(0, 1, 1.7f), glm::vec3(0, 0.2145f, 0.297f),
@@ -512,9 +514,8 @@ namespace
         }
         if (suite == Suite::FarDepth)
         {
-            // At z = 315 one depth step spans ~0.059 world units. A narrow
-            // field of view gives ~0.086 units/pixel even at 96x96, so the
-            // tilted wall produces diagonal plateaus several pixels wide.
+            // At z = 315 a D24 step spans ~0.059 world units. With this narrow
+            // field of view the old depth buffer produced multi-pixel plateaus.
             scene->DestoryEntity(wall);
             auto& transform = receiver.GetComponent<Component::Transform>();
             transform.Position.z = -315.0f;
@@ -522,7 +523,12 @@ namespace
             transform.Scale = glm::vec3(5);
             camera.SetPose(glm::vec3(0), -90.0f, 0.0f, 1.5f, 0.1f, 1000.0f);
             view = glm::mat4(1);
-            projection = glm::perspectiveRH_ZO(glm::radians(camera.getFov()), 1.0f, camera.getNear(), camera.getFar());
+            camera.SetAspect(float(width), float(height));
+            projection = camera.GetProj();
+            const auto nearClip = projection * glm::vec4(0, 0, -camera.getNear(), 1);
+            const auto farClip = projection * glm::vec4(0, 0, -camera.getFar(), 1);
+            Check(std::abs(nearClip.z / nearClip.w - 1.f) < 1e-6f && std::abs(farClip.z / farClip.w) < 1e-6f,
+                  "Camera must map near to one and far to zero");
             shared->CameraJitterEnabled = true;
             light.Intensity = 1.0f;
             light.Ambient = 0.1f;
@@ -543,7 +549,10 @@ namespace
             measure(48);
             const auto anchors = surface(receiver);
             Check(!anchors.empty(), "No surfels spawned on the far wall");
-            float gaps = 0, peakRed = 0;
+            float gaps = 0, peakRed = 0, maxPlaneError = 0;
+            const glm::vec3 wallNormal = glm::vec3(transform.GetRotation()[2]);
+            // The center texel of an even-sized viewport is half a pixel past NDC zero.
+            const glm::vec2 centerNDC(1.0f / width, 1.0f / height);
             // Check full-frame coverage and the central 8x8 lighting sample
             // on every phase of the 16-frame Halton cycle.
             for (int i = 0; i < 16; ++i)
@@ -552,12 +561,18 @@ namespace
                 const auto frame = measure(1);
                 Check(shared->Camera.JitterUV != jitter, "Far wall camera jitter did not advance");
                 Check(frame[7].w == 0 && frame[14].x == width * height, "Invalid far wall diagnostics");
+                const float depth = frame[3].w;
+                Check(depth > 0.0f && depth < 0.001f, "Expected reversed far-wall depth");
+                const auto p = glm::inverse(shared->Camera.JitteredViewProj) * glm::vec4(centerNDC, depth, 1);
+                const float error = std::abs(glm::dot(wallNormal, glm::vec3(p) / p.w - transform.Position));
+                Check(error < 0.0005f, "Far-wall depth reconstruction lost D32F precision");
+                maxPlaneError = std::max(maxPlaneError, error);
                 gaps += frame[14].y; // Pixels below 0.99 coverage.
                 Check(frame[0].r < 0.001f, "Dark far wall flashed under camera jitter");
                 peakRed = std::max(peakRed, frame[0].r);
             }
             std::cout << "Far wall anchors/gaps, peak center red: " << anchors.size() << '/' << gaps
-                      << ", " << peakRed << std::endl;
+                      << ", " << peakRed << ", max plane error " << maxPlaneError << std::endl;
             Check(gaps == 0, "Far wall coverage dropped under camera jitter");
             std::cout << "PASS: stable far-depth surfel coverage and deferred lighting" << std::endl;
             currentcamera = nullptr;
@@ -810,7 +825,7 @@ namespace
             setup(true, false, false, true);
             const glm::vec3 eye(0, 0, 1);
             camera.SetPos(eye);
-            projection = glm::perspectiveRH_ZO(glm::radians(45.0f), 1.0f, 0.03f, 10.0f);
+            projection = glm::perspectiveRH_ZO(glm::radians(45.0f), 1.0f, 10.0f, 0.03f);
             auto aim = [&](int step, float pitchDegrees = 0.0f) {
                 float yaw = glm::radians(2.0f * step - 30.0f);
                 glm::vec3 dir(std::sin(yaw), std::tan(glm::radians(pitchDegrees)), -std::cos(yaw));
@@ -925,7 +940,7 @@ namespace
             }
             mesh.setupMesh();
             SceneChanges::NotifyMeshGeometry(mesh);
-            projection = glm::orthoRH_ZO(-0.27f, 0.27f, -0.27f, 0.27f, 0.1f, 10.f);
+            projection = glm::orthoRH_ZO(-0.27f, 0.27f, -0.27f, 0.27f, 10.f, 0.1f);
             light.Intensity = 0;
             auto& emitter = wall.GetComponent<Component::MeshRender>().materials[0];
             emitter->SetVec3("u_EmissiveColor", {1, 0, 0});
@@ -1179,15 +1194,15 @@ namespace
             Check(hw.HasCutoutMaterials() && surfel->Prepare(), "Cutout GI pipeline");
             setup(true);
             surfel->SetMultiBounce(false);
-            projection = glm::orthoRH_ZO(-0.25f, 0.25f, -0.25f, 0.25f, 0.01f, 10.f);
+            projection = glm::orthoRH_ZO(-0.25f, 0.25f, -0.25f, 0.25f, 10.f, 0.01f);
             auto sample = [&](float x, float target, int frames) {
                 view = glm::lookAtRH(glm::vec3(x,0,0.05f), glm::vec3(x,0,target), glm::vec3(0,1,0));
                 return measure(frames);
             };
             auto hole = sample(-0.5f, 3, 24);
             auto solid = sample(0.5f, 3, 24);
-            Check(std::abs(hole[9].z - (2.95f-0.01f)/9.99f) < 1e-5f &&
-                  std::abs(solid[9].z - (0.05f-0.01f)/9.99f) < 1e-5f &&
+            Check(std::abs(hole[9].z - (10.f-2.95f)/9.99f) < 1e-5f &&
+                  std::abs(solid[9].z - (10.f-0.05f)/9.99f) < 1e-5f &&
                   !surface(screen).empty() && !surface(wall).empty(),
                   "Raster alpha test and ray-query anchor disagreed about the hole");
             const float open = sample(-0.5f, 0, 40)[1].r;
@@ -1230,7 +1245,7 @@ namespace
             red->SetFloat("u_EmissiveStrength", 1);
             hw.Update(*scene);
             view = glm::lookAtRH(glm::vec3(0,0,2), glm::vec3(0), glm::vec3(0,1,0));
-            projection = glm::orthoRH_ZO(-1.f, 1.f, -1.f, 1.f, 0.1f, 10.f);
+            projection = glm::orthoRH_ZO(-1.f, 1.f, -1.f, 1.f, 10.f, 0.1f);
             surfel->Reset();
             measure(40);
             auto strip = Quad(*scene, "One pixel foreground", 1, 0.2f, 1, glm::vec4(1));
@@ -1270,7 +1285,7 @@ namespace
             shared->HardwareScene = CreateRef<PathTraceScene>(PathTracing::Backend::RayQuery);
             shared->HardwareScene->Update(*scene);
             Check(surfel->Prepare(), "Guiding GI pipeline");
-            projection = glm::orthoRH_ZO(-0.1f, 0.1f, -0.1f, 0.1f, 0.1f, 10.f);
+            projection = glm::orthoRH_ZO(-0.1f, 0.1f, -0.1f, 0.1f, 10.f, 0.1f);
             surfel->SetMultiBounce(false);
             constexpr uint32_t budget = 16384;
             surfel->SetRayBudget(budget);
@@ -1687,7 +1702,7 @@ namespace
             Check(surfel->Prepare(), "Clipmap GI pipeline");
             readback->checkProbes = true;
             setup(true, false, true);
-            projection = glm::orthoRH_ZO(-0.8f, 0.8f, -0.8f, 0.8f, 0.05f, 128.f);
+            projection = glm::orthoRH_ZO(-0.8f, 0.8f, -0.8f, 0.8f, 128.f, 0.05f);
             auto move = [&](float x, float height, int frames) {
                 view = glm::lookAtRH(glm::vec3(x,0,height), glm::vec3(x,0,0), glm::vec3(0,1,0));
                 auto sample = measure(frames);
@@ -2001,7 +2016,7 @@ namespace
         // partition behind the camera but in front of the bright upper probes.
         auto divider = Quad(*scene, "Probe partition", 8, 0.42f, -1, glm::vec4(0, 0, 0, 1));
         view = glm::lookAtRH(glm::vec3(0, 0, 0.4f), glm::vec3(0), glm::vec3(0, 1, 0));
-        projection = glm::orthoRH_ZO(-1.f, 1.f, -1.f, 1.f, 0.01f, 10.f);
+        projection = glm::orthoRH_ZO(-1.f, 1.f, -1.f, 1.f, 10.f, 0.01f);
         shared->HardwareScene->Update(*scene);
         auto glassShielded = measure(48);
         divider.GetComponent<Component::Transform>().Position.x = 30;
@@ -2012,7 +2027,7 @@ namespace
                   << '/' << glassOpen[0].r << std::endl;
         Check(glassShielded[0].r < 0.01f && glassOpen[0].r > 0.03f, "Probe interpolation crossed a partition");
         scene->DestoryEntity(divider);
-        projection = glm::orthoRH_ZO(-1.f, 1.f, -1.f, 1.f, 0.1f, 10.f);
+        projection = glm::orthoRH_ZO(-1.f, 1.f, -1.f, 1.f, 10.f, 0.1f);
         view = look(0);
         panel->SetFloat("u_EmissiveStrength", 0);
         shared->HardwareScene->Update(*scene);
@@ -2125,7 +2140,7 @@ namespace
         shared->HardwareScene->Update(*scene);
         surfel->Reset();
         auto framePlane = [&](float x, float y, float extent) {
-            projection = glm::orthoRH_ZO(-extent, extent, -extent, extent, 0.1f, 10.f);
+            projection = glm::orthoRH_ZO(-extent, extent, -extent, extent, 10.f, 0.1f);
             view = glm::lookAtRH(glm::vec3(x, y, 0.6f), glm::vec3(x, y, 0), glm::vec3(0, 1, 0));
         };
         auto inCell = [&] {
@@ -2182,7 +2197,7 @@ namespace
         shared->HardwareScene->Update(*scene);
         setup(true, false, true);
         surfel->Reset();
-        projection = glm::orthoRH_ZO(-1.f, 1.f, -1.f, 1.f, 0.1f, 10.f);
+        projection = glm::orthoRH_ZO(-1.f, 1.f, -1.f, 1.f, 10.f, 0.1f);
         view = look(1.2f);
         auto seeded = measure(48);
         Check(seeded[1].r > 0.02f && !surface(mirror).empty(), "Missing glass-only relay seed");

@@ -2,6 +2,7 @@
 #include "Scene/SceneSerializer.h"
 #include "GL/glew.h"
 #include "GLFW/glfw3.h"
+#include <glm/gtc/matrix_transform.hpp>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -175,7 +176,7 @@ namespace
         }
         glGenRenderbuffers(1, &depth);
         glBindRenderbuffer(GL_RENDERBUFFER, depth);
-        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, 16, 16);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH32F_STENCIL8, 16, 16);
         glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, depth);
         const GLenum outputs[]{GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1,
             GL_COLOR_ATTACHMENT2, GL_COLOR_ATTACHMENT3};
@@ -185,10 +186,11 @@ namespace
         auto fallback = RHITexture2D::Create({1,1,Format::RGBA8_UNORM,FilterMode::Linear,FilterMode::Linear,
             WrapMode::ClampToEdge,WrapMode::ClampToEdge,false,whitePixel});
         LightmapApply apply;
+        const auto vp = glm::orthoRH_ZO(-1.f, 1.f, -1.f, 1.f, 1.f, -1.f);
         auto draw = [&](float z, float expectedRed, bool denoise = false) {
             RenderingSignature signature;
             signature.colorFormats = {Format::RGBA16F, Format::RG16F};
-            signature.depthFormat = Format::D24_UNORM_S8_UINT;
+            signature.depthFormat = Format::D32_SFLOAT_S8_UINT;
             if (denoise)
                 signature.colorFormats.resize(4, Format::RGBA16F);
             glDrawBuffers(static_cast<GLsizei>(signature.colorFormats.size()), outputs);
@@ -204,7 +206,7 @@ namespace
                 glClearBufferfv(GL_COLOR, 2, shadowInputs[0]);
                 glClearBufferfv(GL_COLOR, 3, shadowInputs[1]);
             }
-            apply.Draw(scene,*RHIContext::Get()->GetCommandBuffer(),glm::mat4(1),fallback,true);
+            apply.Draw(scene,*RHIContext::Get()->GetCommandBuffer(),vp,fallback,true);
             float pixel[4]{};
             glReadBuffer(GL_COLOR_ATTACHMENT0);
             glReadPixels(8,8,1,1,GL_RGBA,GL_FLOAT,pixel);
@@ -225,7 +227,7 @@ namespace
         draw(0.5f, 2.25f);
         draw(0.5f, 2.25f, true);
         draw(0.5f, 2.25f);
-        draw(0.25f, 0.25f);
+        draw(0.75f, 0.25f);
         scene.lightmap->applied = false;
         draw(0.5f, 0.25f);
         scene.lightmap->applied = true;

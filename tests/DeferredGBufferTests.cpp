@@ -110,9 +110,10 @@ try {
     auto reflection = CompileShaderFile("tests/shaders/GBufferProcedural.shader",ShaderTarget::Vulkan).Reflection;
     Require(reflection.UniformBlocks.empty() && reflection.SampledImages.empty() && reflection.PushConstants.empty(), "Procedural inputs must be optional");
     Require(glfwInit(),"GLFW init"); glfwWindowHint(GLFW_VISIBLE,GLFW_FALSE);
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR,4); glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR,3);
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR,4); glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR,5);
     auto window=glfwCreateWindow(384,64,"GBuffer tests",nullptr,nullptr); Require(window,"GL context");
     glfwMakeContextCurrent(window); glewExperimental=GL_TRUE; Require(glewInit()==GLEW_OK,"GLEW"); glGetError();
+    glClipControl(GL_LOWER_LEFT, GL_ZERO_TO_ONE);
     GLuint procedural=Program("tests/shaders/GBufferProcedural.shader");
     GLuint packed=Program("tests/shaders/GBufferPackedInput.shader");
     GLuint light=Program("res/shaders/DeferredLight.shader");
@@ -126,7 +127,7 @@ try {
     GLenum attachments[5];
     for(int i=0;i<5;i++) { textures[i]=Texture(formats[i],W,H,i==2||i==3?GL_RG:GL_RGBA); attachments[i]=GL_COLOR_ATTACHMENT0+i; glFramebufferTexture2D(GL_FRAMEBUFFER,attachments[i],GL_TEXTURE_2D,textures[i],0); }
     GLuint depth; glGenTextures(1,&depth); glBindTexture(GL_TEXTURE_2D,depth);
-    glTexImage2D(GL_TEXTURE_2D,0,GL_DEPTH24_STENCIL8,W,H,0,GL_DEPTH_STENCIL,GL_UNSIGNED_INT_24_8,nullptr);
+    glTexStorage2D(GL_TEXTURE_2D,1,GL_DEPTH32F_STENCIL8,W,H);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST); glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
     glFramebufferTexture2D(GL_FRAMEBUFFER,GL_DEPTH_STENCIL_ATTACHMENT,GL_TEXTURE_2D,depth,0);
     glDrawBuffers(5,attachments); Require(glCheckFramebufferStatus(GL_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE,"GBuffer framebuffer");
@@ -140,13 +141,14 @@ try {
     GLuint output=Texture(GL_RGBA16F,W,H), outFbo; glGenFramebuffers(1,&outFbo); glBindFramebuffer(GL_FRAMEBUFFER,outFbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,output,0); glDrawBuffer(GL_COLOR_ATTACHMENT0);
     Require(glCheckFramebufferStatus(GL_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE,"Light framebuffer");
-    std::array<float,48> ubo{}; for(int i=0;i<4;i++) {ubo[i*5]=1;ubo[16+i*5]=1;} ubo[34]=3; ubo[36]=W; ubo[37]=H;
+    std::array<float,52> ubo{}; for(int i=0;i<4;i++) {ubo[i*5]=1;ubo[16+i*5]=1;} ubo[34]=3; ubo[36]=W; ubo[37]=H;
+    ubo[10]=2; ubo[14]=-1; // Inverse orthographic camera maps depth 0.5 to world Z = 0.
     GLuint ub,ssbo; glGenBuffers(1,&ub); glGenBuffers(1,&ssbo);
     float lamp[]={0,0,-1,0, 1,1,1,2, 0,0,0,0, 0,0,0,0};
     glBindBuffer(GL_SHADER_STORAGE_BUFFER,ssbo);glBufferData(GL_SHADER_STORAGE_BUFFER,sizeof(lamp),lamp,GL_STATIC_DRAW);glBindBufferBase(GL_SHADER_STORAGE_BUFFER,1,ssbo);
     auto render=[&](GLuint shader,bool lights) {
         glViewport(0,0,W,H); glBindFramebuffer(GL_FRAMEBUFFER,fbo); glDrawBuffers(5,attachments);
-        glClearColor(0,0,0,0); glClearDepth(1); glDepthMask(GL_TRUE); glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LESS);
+        glClearColor(0,0,0,0); glClearDepth(0); glDepthMask(GL_TRUE); glEnable(GL_DEPTH_TEST); glDepthFunc(GL_GREATER);
         glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT); glUseProgram(shader);
         glActiveTexture(GL_TEXTURE17); glBindTexture(GL_TEXTURE_2D,pal); glDrawArrays(GL_TRIANGLES,0,3);
         glBindFramebuffer(GL_FRAMEBUFFER,outFbo); glDisable(GL_DEPTH_TEST); glClear(GL_COLOR_BUFFER_BIT);
@@ -181,7 +183,7 @@ try {
             std::ofstream f(complexShaderPath);
             f << "#render_pass gbuffer\n"
               << "#shader vertex\n#version 430 core\nlayout(location=0) in vec2 position;\n"
-              << "void main(){ gl_Position = vec4(position, 0.0, 1.0); }\n"
+              << "void main(){ gl_Position = vec4(position, 0.5, 1.0); }\n"
               << "#shader fragment\n#version 430 core\n#define TS_GBUFFER_WRITE\n"
               << "#include \"../../res/shaders/include/GBuffer.glsl\"\n"
               << "void main() {\n"

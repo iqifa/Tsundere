@@ -36,7 +36,7 @@ void main()
         return;
 
     float depth = texelFetch(u_Depth, pixel, 0).r;
-    if (depth >= 1.0)
+    if (depth <= 0.0)
         return;
 
 #ifdef TS_DENOISE_SHADOWS

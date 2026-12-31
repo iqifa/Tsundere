@@ -41,7 +41,7 @@ float UpdateHorizon(
     }
 
     float sampleDepth = texelFetch(u_DepthTex, samplePixel, 0).r;
-    if (sampleDepth >= 1.0)
+    if (sampleDepth <= 0.0)
         return currentMaxCos;
 
     vec2 sampleUV = (vec2(samplePixel) + 0.5) * u_ViewportSize.zw;
@@ -76,7 +76,7 @@ void main()
         return;
 
     float depth = texelFetch(u_DepthTex, pixel, 0).r;
-    if (depth >= 1.0)
+    if (depth <= 0.0)
     {
         imageStore(u_OutAO, pixel, vec4(1.0, 0.0, 0.0, 1.0));
         return;

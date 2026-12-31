@@ -41,7 +41,7 @@ void FindAhead(uint index)
     vec2 ndc = 2.0 * uv - 1.0;
 
     // A ray query supplies a real triangle anchor where there is no G-buffer.
-    vec4 nearH = u_InvViewProj * vec4(ndc, 0, 1);
+    vec4 nearH = u_InvViewProj * vec4(ndc, 1, 1);
     vec3 offset = nearH.xyz / nearH.w - u_Camera.xyz;
     float nearT = length(offset);
     if (nearT <= 0.0)

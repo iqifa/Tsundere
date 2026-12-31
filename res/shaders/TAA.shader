@@ -47,7 +47,7 @@ ivec2 GetClosestSurfacePixel(ivec2 pixel, ivec2 size, out float closestDepth)
                 continue;
             ivec2 neighbor = clamp(pixel + ivec2(x, y), ivec2(0), size - 1);
             float depth = texelFetch(u_DepthTex, neighbor, 0).r;
-            if (depth < closestDepth)
+            if (depth > closestDepth)
             {
                 closestDepth = depth;
                 closestPixel = neighbor;
@@ -149,7 +149,7 @@ void main()
 
     // Water contributes coverage without writing opaque depth. Resolve it
     // even over an empty background, leaving uncovered sky for SkyboxPass.
-    if (u_HistoryValid == 0 || (closestDepth >= 1.0 && currentColor.a <= 0.0))
+    if (u_HistoryValid == 0 || (closestDepth <= 0.0 && currentColor.a <= 0.0))
     {
         o_Color = currentColor;
         return;
@@ -158,7 +158,7 @@ void main()
     // Use the exact unjittered motion vector written by Geometry/GBuffer pass.
     // Avoid depth-reprojection fallback when velocity is zero, which introduces
     // subpixel jitter mismatch on static silhouettes.
-    vec2 velocity = closestDepth < 1.0 ? texelFetch(u_VelocityTex, closestPixel, 0).rg : vec2(0.0);
+    vec2 velocity = closestDepth > 0.0 ? texelFetch(u_VelocityTex, closestPixel, 0).rg : vec2(0.0);
     vec2 historyUV = v_TexCoord - velocity;
 
     if (historyUV.x < 0.0 || historyUV.x > 1.0 || historyUV.y < 0.0 || historyUV.y > 1.0)

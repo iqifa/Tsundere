@@ -28,7 +28,7 @@ void main()
         return;
 
     float depth = texelFetch(u_DepthTex, pixel, 0).r;
-    if (depth >= 1.0)
+    if (depth <= 0.0)
     {
         imageStore(u_OutAO, pixel, vec4(1.0, 0.0, 0.0, 1.0));
         return;
@@ -65,7 +65,7 @@ void main()
             continue;
 
         float sampleDepth = texture(u_DepthTex, projected.xy).r;
-        if (sampleDepth >= 1.0)
+        if (sampleDepth <= 0.0)
             continue;
 
         float sceneViewZ = ReconstructViewPosition(projected.xy, sampleDepth, u_InvProjection).z;

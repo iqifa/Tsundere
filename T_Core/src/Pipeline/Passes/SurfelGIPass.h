@@ -358,7 +358,7 @@ public:
 			m_Sky ? m_SkyIntensity : 0.0f};
 		ubo.config = {scene->GetLightCount(), m_Width, m_Height, m_RayBudget};
 		ubo.disk = {m_DiskSettings.TargetRadius(m_Width, m_Height), m_DiskSettings.minWorldRadius,
-			float(m_DiskSettings.unusedFrames), 0.0f};
+			float(m_DiskSettings.unusedFrames), scene->HasLightSources() || ubo.projection.w > 0.0f ? 1.0f : 0.0f};
 		if (m_LightcutSize && hasMaterials && scene->GetLightCount() && PrepareLightTree(scene, ubo.view, ubo.camera))
 			m_ActiveLightcutSize = m_LightcutSize;
 		const bool traceProbes = hasMaterials && scene->HasTransparentMaterials();

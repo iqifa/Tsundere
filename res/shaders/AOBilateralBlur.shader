@@ -26,7 +26,7 @@ void main()
         return;
 
     float centerDepth = texelFetch(u_DepthTex, pixel, 0).r;
-    if (centerDepth >= 1.0)
+    if (centerDepth <= 0.0)
     {
         imageStore(u_OutAO, pixel, vec4(1.0, 0.0, 0.0, 1.0));
         return;
@@ -54,7 +54,7 @@ void main()
 
         ivec2 samplePixel = clamp(pixel + direction * i, ivec2(0), size - 1);
         float sampleDepth = texelFetch(u_DepthTex, samplePixel, 0).r;
-        if (sampleDepth >= 1.0)
+        if (sampleDepth <= 0.0)
             continue;
 
         vec2 sampleUV = (vec2(samplePixel) + 0.5) * u_ViewportSize.zw;

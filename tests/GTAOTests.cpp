@@ -91,8 +91,7 @@ struct AOBlurUBOData
 static float ViewZToGLDeviceDepth(float viewZ, const glm::mat4& proj)
 {
     glm::vec4 clip = proj * glm::vec4(0.0f, 0.0f, viewZ, 1.0f);
-    float ndcZ = clip.z / clip.w;
-    return ndcZ * 0.5f + 0.5f;
+    return clip.z / clip.w;
 }
 
 static GLuint CreateTexture(GLenum internalFormat, int w, int h, GLenum format, const float* data)
@@ -163,23 +162,24 @@ int main()
         }
         std::cout << "[PASS] Vulkan & OpenGL shader compilation succeeded.\n";
 
-        // 2. Initialize hidden OpenGL 4.3 compute context
+        // 2. Initialize hidden OpenGL 4.5 compute context
         Require(glfwInit() == GLFW_TRUE, "GLFW init failed");
         glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
         glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
-        glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+        glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 5);
         GLFWwindow* window = glfwCreateWindow(128, 128, "GTAO Tests", nullptr, nullptr);
-        Require(window != nullptr, "Failed to create OpenGL 4.3 context");
+        Require(window != nullptr, "Failed to create OpenGL 4.5 context");
         glfwMakeContextCurrent(window);
         glewExperimental = GL_TRUE;
         Require(glewInit() == GLEW_OK, "GLEW init failed");
         glGetError();
+        glClipControl(GL_LOWER_LEFT, GL_ZERO_TO_ONE);
 
         GLuint gtaoProg = BuildProgram("res/shaders/GTAO.shader");
         GLuint blurProg = BuildProgram("res/shaders/AOBilateralBlur.shader");
 
         const int W = 128, H = 128;
-        const glm::mat4 proj = glm::perspective(glm::radians(60.0f), 1.0f, 0.1f, 100.0f);
+        const glm::mat4 proj = glm::perspectiveRH_ZO(glm::radians(60.0f), 1.0f, 100.0f, 0.1f);
         const glm::mat4 invProj = glm::inverse(proj);
         const glm::mat4 view = glm::mat4(1.0f);
 
@@ -231,20 +231,20 @@ int main()
             const float angle = glm::radians(60.0f);
             const glm::vec3 n = glm::normalize(glm::vec3(std::sin(angle), 0.0f, std::cos(angle)));
             // Plane passing through (0, 0, -4.0) with normal n: dot(n, P - (0,0,-4)) = 0
-            std::vector<float> depth(W * H, 1.0f);
+            std::vector<float> depth(W * H, 0.0f);
             std::vector<float> normals(W * H * 4, 0.0f);
             for (int y = 0; y < H; ++y)
             {
                 for (int x = 0; x < W; ++x)
                 {
                     glm::vec2 uv((x + 0.5f) / W, (y + 0.5f) / H);
-                    glm::vec4 rayClip(uv * 2.0f - 1.0f, -1.0f, 1.0f);
+                    glm::vec4 rayClip(uv * 2.0f - 1.0f, 1.0f, 1.0f);
                     glm::vec4 rayView = invProj * rayClip;
                     glm::vec3 rd = glm::normalize(glm::vec3(rayView) / rayView.w);
                     float denom = glm::dot(n, rd);
                     float t = glm::dot(n, glm::vec3(0.0f, 0.0f, -4.0f)) / denom;
                     glm::vec3 p = rd * t;
-                    depth[idx(x, y)] = ViewZToGLDeviceDepth(p.z, proj);
+                    depth[idx(x, y)] = std::max(0.f, ViewZToGLDeviceDepth(p.z, proj));
                     normals[idx(x, y) * 4 + 0] = n.x;
                     normals[idx(x, y) * 4 + 1] = n.y;
                     normals[idx(x, y) * 4 + 2] = n.z;

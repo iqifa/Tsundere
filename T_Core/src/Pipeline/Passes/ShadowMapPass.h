@@ -48,6 +48,7 @@ namespace ShadowPassDetail
 		scenePipeDesc.cullMode = CullMode::None;
 		scenePipeDesc.depthTest = true;
 		scenePipeDesc.depthWrite = true;
+		scenePipeDesc.depthOp = CompareOp::Less;
 		scenePipeDesc.srcBlend = BlendFactor::One;
 		scenePipeDesc.dstBlend = BlendFactor::Zero;
 
@@ -171,8 +172,6 @@ public:
 		cmd.SetDepthFunc(CompareOp::Less);
 
 #ifdef RenderAPI_OpenGL
-		// Match Vulkan: shadow depth is 0 at the near plane and 1 at the far plane.
-		glClipControl(GL_LOWER_LEFT, GL_ZERO_TO_ONE);
 		glEnable(GL_SCISSOR_TEST);
 #endif
 
@@ -229,7 +228,6 @@ public:
 
 #ifdef RenderAPI_OpenGL
 		glDisable(GL_SCISSOR_TEST);
-		glClipControl(GL_LOWER_LEFT, GL_NEGATIVE_ONE_TO_ONE);
 #endif
 	}
 
@@ -385,7 +383,6 @@ public:
 		cmd.SetDepthFunc(CompareOp::Less);
 
 #ifdef RenderAPI_OpenGL
-		glClipControl(GL_LOWER_LEFT, GL_ZERO_TO_ONE);
 		glEnable(GL_SCISSOR_TEST);
 #endif
 
@@ -445,7 +442,6 @@ public:
 
 #ifdef RenderAPI_OpenGL
 		glDisable(GL_SCISSOR_TEST);
-		glClipControl(GL_LOWER_LEFT, GL_NEGATIVE_ONE_TO_ONE);
 #endif
 	}
 

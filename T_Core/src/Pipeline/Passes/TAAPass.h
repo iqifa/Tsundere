@@ -74,7 +74,7 @@ public:
 		pipeDesc.depthTest = true;
 		pipeDesc.depthWrite = true;
 		pipeDesc.depthOp = CompareOp::Always;
-		pipeDesc.renderingSignature.depthFormat = Format::D24_UNORM_S8_UINT;
+		pipeDesc.renderingSignature.depthFormat = Format::D32_SFLOAT_S8_UINT;
 		m_TAApiplineDesc = pipeDesc;
 		m_ScreenVertexLayout = ScreenVertexLayout;
 	}
@@ -109,11 +109,11 @@ public:
 		// Current-frame depth on the same stable grid as the resolved color.
 		// Do not accumulate depth in history: transparency needs current occlusion.
 		RDGTextureDesc depthDesc = colorDesc;
-		depthDesc.format = Format::D24_UNORM_S8_UINT;
+		depthDesc.format = Format::D32_SFLOAT_S8_UINT;
 		depthDesc.usage = TextureUsage::DepthStencil | TextureUsage::Sampled | TextureUsage::TransferSrc;
 		depthDesc.minFilter = depthDesc.magFilter = FilterMode::Nearest;
 		const auto stableDepth = builder.CreateTexture("Depth", depthDesc);
-		builder.SetDepthOutput(stableDepth);
+		builder.SetDepthOutput(stableDepth, RGLoadOp::Clear, 0.0f);
 		builder.Export(stableDepth);
 
 		Texture2DDesc historyDesc;

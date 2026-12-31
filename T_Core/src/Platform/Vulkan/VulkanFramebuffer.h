@@ -26,7 +26,7 @@ public:
             Texture2DDesc textureDesc;
             textureDesc.width = m_Width;
             textureDesc.height = m_Height;
-            textureDesc.format = Format::D24_UNORM_S8_UINT;
+            textureDesc.format = Format::D32_SFLOAT_S8_UINT;
             textureDesc.sampleCount = m_Samples;
             textureDesc.usage = TextureUsage::DepthStencil;
             m_Depth = RHITexture2D::Create(textureDesc);

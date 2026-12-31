@@ -66,7 +66,7 @@ void main()
 {
     vec2 uv = SceneTextureUV();
     vec2 refractedUV = uv + normalize(v_Normal).xy * 0.015;
-    if (SampleOpaqueDepth(refractedUV) < gl_FragCoord.z)
+    if (SampleOpaqueDepth(refractedUV) > gl_FragCoord.z)
         refractedUV = uv;
     vec3 background = SampleOpaqueColor(refractedUV).rgb;
     vec3 tint = mix(u_Tint.rgb, vec3(0.3, 0.8, 1.0), 0.5);
