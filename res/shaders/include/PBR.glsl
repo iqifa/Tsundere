@@ -16,9 +16,9 @@ Surface MakePBRSurface(vec3 P, vec3 N, vec3 V, vec3 baseColor, float metallic) {
     s.diffuseColor = baseColor * (1.0-metallic);
     s.specularColor = mix(vec3(0.04), baseColor, metallic);
     s.shininess = 1.0; // unused by GGX; retained for legacy Surface ABI
+    s.shadowDepthError = 0.0;
 #ifdef TS_RAY_SHADOWS
     s.shadowSeed = 0u;
-    s.shadowDepthError = 0.0;
 #endif
     return s;
 }

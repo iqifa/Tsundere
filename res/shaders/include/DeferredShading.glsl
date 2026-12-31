@@ -7,14 +7,18 @@
 Surface MakeDeferredSurface(vec3 world, GBufferSurface g, vec3 eye, float depth, mat4 invVP)
 {
     Surface s = MakePBRSurface(world, g.normal, eye - world, g.baseColor, g.metallic);
-#ifdef TS_RAY_SHADOWS
     // Perspective inverse VP has homogeneous W independent of screen XY.
-    // Differentiate xyz/w with respect to device depth and project the
+    // Differentiate xyz/w with respect to clip Z and project the
     // uncertainty onto N. Allow four D24 steps for raster and FP32 roundoff.
-    float w = max(invVP[2].w * DeviceDepthToClipZ(depth) + invVP[3].w, 1e-6);
+    float clipZ = DeviceDepthToClipZ(depth);
+    float w = max(fma(invVP[2].w, clipZ, invVP[3].w), 1e-6);
     vec3 derivative = (invVP[2].xyz - world * invVP[2].w) / w;
-    s.shadowDepthError = abs(dot(s.N, derivative)) * (4.0 / 16777215.0);
+#ifdef TS_VULKAN
+    const float depthUlp = 1.0 / 16777215.0;
+#else
+    const float depthUlp = 2.0 / 16777215.0;
 #endif
+    s.shadowDepthError = abs(dot(s.N, derivative)) * (4.0 * depthUlp);
     return s;
 }
 

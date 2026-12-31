@@ -69,7 +69,7 @@ void BuildCellMean(uint index)
     }
 }
 
-uint MatchCellMean(uint cell, vec3 p, vec3 n, out vec3 light)
+uint MatchCellMean(uint cell, vec3 p, vec3 n, float depthError, out vec3 light)
 {
     light = vec3(0);
     uvec2 cached = u_CellMean[cell];
@@ -77,7 +77,7 @@ uint MatchCellMean(uint cell, vec3 p, vec3 n, out vec3 light)
         return EMPTY;
     bool mixed = (cached.y & MULTI_PLANE) == MULTI_PLANE;
     uint count = mixed ? cached.y & 65535u : 1u;
-    float best = 0.025;
+    float best = 1e9;
     uint selected = EMPTY;
     for (uint i = 0u; i < count; ++i)
     {
@@ -87,7 +87,8 @@ uint MatchCellMean(uint cell, vec3 p, vec3 n, out vec3 light)
         Surfel s = u_Surfels[id];
         vec3 delta = p - s.positionRadius.xyz;
         float separation = abs(dot(delta, s.normal.xyz)) / s.positionRadius.w;
-        if (dot(n, s.normal.xyz) >= 0.99 && separation <= best)
+        float limit = max(0.025, min(0.25, 2.0 * depthError / max(s.positionRadius.w, 1e-6)));
+        if (dot(n, s.normal.xyz) >= 0.99 && separation <= limit && separation < best)
         {
             best = separation;
             selected = id;

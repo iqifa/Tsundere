@@ -32,8 +32,10 @@ float ClipZToDeviceDepth(float clipZ)
 // and inverse (jittered) view-projection matrix.
 vec3 ReconstructWorldPosition(vec2 uv, float deviceDepth, mat4 invViewProj)
 {
-    vec4 clipPos = vec4(uv * 2.0 - 1.0, DeviceDepthToClipZ(deviceDepth), 1.0);
-    vec4 worldPos = invViewProj * clipPos;
+    vec2 xy = uv * 2.0 - 1.0;
+    // Fuse the nearly cancelling Z and translation terms in W before adding XY.
+    precise vec4 worldPos = fma(invViewProj[2], vec4(DeviceDepthToClipZ(deviceDepth)), invViewProj[3]);
+    worldPos += invViewProj[0] * xy.x + invViewProj[1] * xy.y;
     return worldPos.xyz / max(worldPos.w, 1e-6);
 }
 

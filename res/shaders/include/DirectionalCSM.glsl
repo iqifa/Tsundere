@@ -13,7 +13,7 @@ layout(std140, binding = 6) uniform PerPass_DirectionalCSM
     vec4 u_CascadeBlendStart;
     vec4 u_ViewDepthRow;
 };
-float SampleDirectionalCascade(int cascade, vec3 position, vec3 normal, vec3 lightDirection)
+float SampleDirectionalCascade(int cascade, vec3 position, vec3 normal, vec3 lightDirection, float depthError)
 {
     mat4 vp = u_CascadeVP[cascade];
     vec4 tile = u_CascadeAtlas[cascade];
@@ -44,13 +44,14 @@ float SampleDirectionalCascade(int cascade, vec3 position, vec3 normal, vec3 lig
     vec2 slope = vec2(dot(N, rowX), dot(N, rowY)) /
         max(vec2(scaleX * scaleX, scaleY * scaleY), vec2(1e-12));
     slope *= (2.0 * invDepthRange / max(ndl, 0.05)) / vec2(extent);
-    vec3 ndc = (vp * vec4(position, 1.0)).xyz; // orthographic W = 1
+    vec3 biasedPosition = position + N * depthError;
+    vec3 ndc = (vp * vec4(biasedPosition, 1.0)).xyz; // orthographic W = 1
     if (any(greaterThan(abs(ndc.xy), vec2(1.0))) || ndc.z <= 0.0 || ndc.z >= 1.0)
         return 1.0;
 
     vec2 coord = vec2(origin) + (ndc.xy * 0.5 + 0.5) * vec2(extent);
     ivec2 center = ivec2(floor(coord));
-    float bias = max(2e-6, 0.125 * texelWorld * invDepthRange);
+    float bias = max(4e-6, 0.25 * texelWorld * invDepthRange);
     float visibility = 0.0;
     float totalWeight = 0.0;
     for (int y = -1; y <= 1; ++y)
@@ -67,27 +68,32 @@ float SampleDirectionalCascade(int cascade, vec3 position, vec3 normal, vec3 lig
     return visibility / totalWeight;
 }
 
-float DirectionalVisibility(vec3 position, vec3 normal, vec3 lightDirection)
+float DirectionalVisibility(vec3 position, vec3 normal, vec3 lightDirection, float depthError)
 {
     float depth = dot(u_ViewDepthRow, vec4(position, 1.0));
     if (depth <= 0.0 || depth >= u_CascadeFar.w)
         return 1.0;
     int cascade = depth > u_CascadeFar.z ? 3 : depth > u_CascadeFar.y ? 2 : depth > u_CascadeFar.x ? 1 : 0;
-    float visibility = SampleDirectionalCascade(cascade, position, normal, lightDirection);
+    float visibility = SampleDirectionalCascade(cascade, position, normal, lightDirection, depthError);
     if (depth <= u_CascadeBlendStart[cascade])
         return visibility;
     float next = 1.0;
     if (cascade < 3)
-        next = SampleDirectionalCascade(cascade + 1, position, normal, lightDirection);
+        next = SampleDirectionalCascade(cascade + 1, position, normal, lightDirection, depthError);
     float fade = smoothstep(u_CascadeBlendStart[cascade], u_CascadeFar[cascade], depth);
     return mix(visibility, next, fade);
+}
+
+float DirectionalVisibility(vec3 position, vec3 normal, vec3 lightDirection)
+{
+    return DirectionalVisibility(position, normal, lightDirection, 0.0);
 }
 
 #ifdef TS_LIGHTING_GLSL
 float DirectLightVisibility(Light light, Surface surface)
 {
     return LightType(light) == LIGHT_DIRECTIONAL && light.params.w > 0.5
-        ? DirectionalVisibility(surface.P, surface.N, -light.directionAmbient.xyz) : 1.0;
+        ? DirectionalVisibility(surface.P, surface.N, -light.directionAmbient.xyz, surface.shadowDepthError) : 1.0;
 }
 #endif
 #endif

@@ -298,13 +298,42 @@ void MarkUsed(uint id)
 
 vec3 ReconstructPosition(ivec2 pixel, float depth)
 {
-    return GBufferWorldPosition((vec2(pixel) + 0.5) / vec2(u_Config.yz), depth, u_InvViewProj);
+    vec2 xy = (vec2(pixel) + 0.5) / vec2(u_Config.yz) * 2.0 - 1.0;
+    // At far depths the Z and translation terms nearly cancel in W.
+    // Fuse them before adding XY so rounding cannot cost another depth step.
+    precise vec4 h = fma(u_InvViewProj[2], vec4(DeviceDepthToClipZ(depth)), u_InvViewProj[3]);
+    h += u_InvViewProj[0] * xy.x + u_InvViewProj[1] * xy.y;
+    return h.xyz / max(h.w, 1e-6);
 }
 
 float WorldPixelSize(vec3 p)
 {
     float z = -(u_View * vec4(p, 1)).z;
     return u_Environment.x * mix(1.0, max(z, 0.001), u_Environment.y);
+}
+
+// Differentiate the homogeneous divide at fixed screen XY. One D24 step
+// (also one FP32 ULP near 1) spans twice as much clip Z on OpenGL.
+vec3 DepthStepVector(vec3 worldPos, float depth)
+{
+    float clipZ = DeviceDepthToClipZ(depth);
+    float w = max(fma(u_InvViewProj[2].w, clipZ, u_InvViewProj[3].w), 1e-6);
+    vec3 dPdClipZ = (u_InvViewProj[2].xyz - worldPos * u_InvViewProj[2].w) / w;
+#ifdef TS_VULKAN
+    return dPdClipZ * (1.0 / 16777216.0);
+#else
+    return dPdClipZ * (2.0 / 16777216.0);
+#endif
+}
+
+float DepthPositionError(vec3 worldPos, float depth)
+{
+    return length(DepthStepVector(worldPos, depth));
+}
+
+float DepthPlaneError(vec3 worldPos, vec3 normal, float depth)
+{
+    return abs(dot(normal, DepthStepVector(worldPos, depth)));
 }
 
 vec3 SurfaceDerivative(ivec2 pixel, ivec2 axis, float depth, vec3 position)
@@ -335,28 +364,46 @@ vec4 ReconstructSurface(ivec2 p)
     vec4 n = texelFetch(u_Normal, p, 0);
     if (depth >= 1.0 || dot(n.xyz, n.xyz) < 0.25 || int(round(n.w)) == TS_UNLIT)
         return vec4(0, 0, 0, 1);
+    vec3 shadingNormal = normalize(n.xyz);
     vec3 position = ReconstructPosition(p, depth);
     vec3 dx = SurfaceDerivative(p, ivec2(1, 0), depth, position);
     vec3 dy = SurfaceDerivative(p, ivec2(0, 1), depth, position);
     vec3 geometric = cross(dx, dy);
     float areaSquared = dot(geometric, geometric);
-    vec3 normal = areaSquared > 1e-24 ? geometric * inversesqrt(areaSquared) : normalize(n.xyz);
+    vec3 normal = areaSquared > 1e-24 ? geometric * inversesqrt(areaSquared) : shadingNormal;
+    float pixelSize = WorldPixelSize(position);
     // A one-pixel silhouette has no same-surface neighbor on one axis.
     // Its finite difference can point straight down the depth discontinuity.
-    if (abs(dot(normal, n.xyz)) < 0.5 &&
-        max(abs(dot(dx, n.xyz)), abs(dot(dy, n.xyz))) > 1.5 * WorldPixelSize(position))
-        normal = normalize(n.xyz);
-    return vec4(dot(normal, n.xyz) < 0.0 ? -normal : normal, depth);
+    if (abs(dot(normal, shadingNormal)) < 0.5 &&
+        max(abs(dot(dx, shadingNormal)), abs(dot(dy, shadingNormal))) > 1.5 * pixelSize)
+        normal = shadingNormal;
+    if (dot(normal, shadingNormal) < 0.0)
+        normal = -normal;
+
+    // Keep geometric normals until depth plateaus distort pixel derivatives.
+    float depthStep = DepthPositionError(position, depth);
+    float quantRatio = depthStep / max(pixelSize, 1e-6);
+    float fallbackBlend = smoothstep(0.02, 0.10, quantRatio);
+    if (fallbackBlend > 0.0)
+        normal = normalize(mix(normal, shadingNormal, fallbackBlend));
+    return vec4(normal, depth);
+}
+
+bool ReadSurface(uvec2 pixel, out vec3 position, out vec3 normal, out float depth)
+{
+    vec4 surface = imageLoad(u_SurfaceData, ivec2(pixel));
+    depth = surface.w;
+    if (depth >= 1.0)
+        return false;
+    normal = surface.xyz;
+    position = ReconstructPosition(ivec2(pixel), depth);
+    return true;
 }
 
 bool ReadSurface(uvec2 pixel, out vec3 position, out vec3 normal)
 {
-    vec4 surface = imageLoad(u_SurfaceData, ivec2(pixel));
-    if (surface.w >= 1.0)
-        return false;
-    normal = surface.xyz;
-    position = ReconstructPosition(ivec2(pixel), surface.w);
-    return true;
+    float depth;
+    return ReadSurface(pixel, position, normal, depth);
 }
 
 float SurfelRadius(vec3 p, vec3 n, float pixelSize)
@@ -589,7 +636,7 @@ void RecycleSurfel(uint id)
 
 // x is local coverage. y is the weight for the optional cell fallback.
 // Spawn validation must use the same plane, normal and visibility tests.
-vec2 GatherWeights(uint id, Surfel s, vec3 p, vec3 n, bool fallback)
+vec2 GatherWeights(uint id, Surfel s, vec3 p, vec3 n, float depthError, bool fallback)
 {
     vec3 delta = p - s.positionRadius.xyz;
     float distanceSquared = dot(delta, delta);
@@ -600,7 +647,8 @@ vec2 GatherWeights(uint id, Surfel s, vec3 p, vec3 n, bool fallback)
     if (s.state.x == 0u || (!local && !fallback) || alignment <= 0.0)
         return vec2(0);
     float plane = dot(delta, s.normal.xyz);
-    if ((plane < -0.025 * radius || (cosine >= 0.995 && plane > 0.025 * radius)) &&
+    float planeTolerance = max(0.025 * radius, min(0.25 * radius, 2.0 * depthError));
+    if ((plane < -planeTolerance || (cosine >= 0.995 && plane > planeTolerance)) &&
         !SurfelSmoothNeighbor(u_LightingNormal[id], delta, radius, plane, n, cosine))
         return vec2(0);
     float len = sqrt(distanceSquared);
@@ -613,14 +661,14 @@ vec2 GatherWeights(uint id, Surfel s, vec3 p, vec3 n, bool fallback)
 // distance and orientation, then use its mean for any remaining weight.
 // Use the same visibility test for the mean, so it cannot reintroduce an
 // occluded contribution discarded by the local reconstruction.
-vec4 Gather(vec3 p, vec3 n, out float coverage)
+vec4 Gather(vec3 p, vec3 n, float depthError, out float coverage)
 {
     coverage = 0.0;
     uint cell = SurfelGridLookup(p - u_GridOrigin.xyz);
     if (cell == SURFEL_GRID_CELLS || u_CellCounts[cell] == 0u)
         return vec4(0);
     vec3 cachedLight;
-    uint representative = MatchCellMean(cell, p, n, cachedLight);
+    uint representative = MatchCellMean(cell, p, n, depthError, cachedLight);
     vec3 light = vec3(0), cellLight = vec3(0);
     float total = 0.0, cellTotal = 0.0;
     uvec2 query = SurfelQuery(cell, p);
@@ -628,7 +676,7 @@ vec4 Gather(vec3 p, vec3 n, out float coverage)
     {
         uint id = QueryMember(query, entry);
         Surfel s = u_Surfels[id];
-        vec2 weights = GatherWeights(id, s, p, n, representative == EMPTY && s.state.z != 0u);
+        vec2 weights = GatherWeights(id, s, p, n, depthError, representative == EMPTY && s.state.z != 0u);
         coverage += weights.x;
         if (s.state.z == 0u || weights == vec2(0))
             continue;
@@ -652,10 +700,10 @@ vec4 Gather(vec3 p, vec3 n, out float coverage)
     return vec4(light / max(total, 1e-5), clamp(total, 0.0, 1.0));
 }
 
-vec4 ResolveAt(vec3 p, vec3 n)
+vec4 ResolveAt(vec3 p, vec3 n, float depthError)
 {
     float coverage;
-    return Gather(p, n, coverage);
+    return Gather(p, n, depthError, coverage);
 }
 
 bool BetterGap(float coverage, uint pixel, float bestCoverage, uint bestPixel)
@@ -667,7 +715,7 @@ bool BetterGap(float coverage, uint pixel, float bestCoverage, uint bestPixel)
 // A full leaf can still be truncated. Ordinary screen gaps only need
 // the overflow recheck, without changing recency. Lookahead queries
 // the previous grid from scratch and can wake a cold contributor.
-bool AlreadyCovered(vec3 p, vec3 n, float threshold, bool recheckOnly)
+bool AlreadyCovered(vec3 p, vec3 n, float depthError, float threshold, bool recheckOnly)
 {
     uint cell = SurfelGridLookup(p - u_BuiltGridOrigin.xyz);
     if (cell == SURFEL_GRID_CELLS)
@@ -684,7 +732,7 @@ bool AlreadyCovered(vec3 p, vec3 n, float threshold, bool recheckOnly)
     for (uint i = 0u; i < query.y; ++i)
     {
         uint id = QueryMember(query, i);
-        float weight = GatherWeights(id, u_Surfels[id], p, n, false).x;
+        float weight = GatherWeights(id, u_Surfels[id], p, n, depthError, false).x;
         // A predicted hit requests lighting, never screen or bounce feedback.
         if (!recheckOnly && weight > 0.02 && u_Frame.x - u_Surfels[id].state.w > 4u)
             atomicMax(u_LastUsed[id], u_Frame.x);
@@ -729,7 +777,8 @@ void StoreGap(uint candidate, float coverage)
         return;
     uvec2 pixel = uvec2(candidate % u_Config.y, candidate / u_Config.y);
     vec3 p, n;
-    if (!ReadSurface(pixel, p, n))
+    float depth;
+    if (!ReadSurface(pixel, p, n, depth))
         return;
     vec3 viewNormal = mat3(u_View) * n;
     vec3 viewPoint = (u_View * vec4(p, 1)).xyz;
@@ -740,7 +789,7 @@ void StoreGap(uint candidate, float coverage)
     // A disk at the minimum world radius can cover dozens of tiles.
     // Keep their combined spawn rate proportional to uncovered area.
     float probability = min(0.9 * projectedTileArea / (PI * radius * radius), 0.85);
-    if (PT_Rand(rng) < probability && !AlreadyCovered(p, n, threshold, true))
+    if (PT_Rand(rng) < probability && !AlreadyCovered(p, n, DepthPlaneError(p, n, depth), threshold, true))
     {
         u_TileCandidates[tileIndex * 2u] = vec4(p, 1);
         u_TileCandidates[tileIndex * 2u + 1u] = vec4(n, 0);
@@ -781,13 +830,20 @@ void SpawnSurfel(uint tileIndex)
     if (clip.w <= 0.0 || any(lessThan(uv, vec2(0))) || any(greaterThanEqual(uv, vec2(1))))
         return;
     vec3 projected, currentNormal;
-    if (!ReadSurface(uvec2(uv * vec2(u_Config.yz)), projected, currentNormal) ||
-        length(projected - p) > 2.0 * WorldPixelSize(p) || dot(n, currentNormal) < 0.95)
+    float currentDepth;
+    if (!ReadSurface(uvec2(uv * vec2(u_Config.yz)), projected, currentNormal, currentDepth) ||
+        dot(n, currentNormal) < 0.95)
+        return;
+    float pixelSize = WorldPixelSize(p);
+    float depthStep = DepthPositionError(projected, currentDepth);
+    if (length(projected - p) > 2.0 * pixelSize + 2.0 * depthStep)
         return;
 
     // Match the G-buffer sample with the exact triangle that generated
-    // it. A short normal ray avoids a second traversal from the camera.
-    float reach = max(0.0002, min(0.01, WorldPixelSize(p) * 0.75));
+    // it. Limit extra reach along the normal to one pixel.
+    float planeError = DepthPlaneError(projected, currentNormal, currentDepth);
+    float baseReach = max(0.0002, min(0.01, pixelSize * 0.75));
+    float reach = max(baseReach, min(pixelSize, 2.5 * planeError));
     PTHit hit;
     if (!PT_IntersectScene(PTRay(p + n * reach, 0.0, -n, 2.0 * reach), hit))
         return;
@@ -952,7 +1008,7 @@ vec3 TraceBounce(vec3 position, vec3 direction, uint sourceFrame, inout uint rng
         radiance += clamp(diffuse, 0.0, 1.0) * HitIrradiance(hit, bounce.position, bounce.geometricNormal, sourceFrame);
     if (u_Config.x == 0u)
         return radiance;
-    Surface surface = Surface(bounce.position, bounce.shadingNormal, -direction, vec3(0), vec3(0), 0.0);
+    Surface surface = Surface(bounce.position, bounce.shadingNormal, -direction, vec3(0), vec3(0), 0.0, 0.0);
 #ifdef TS_SURFEL_LIGHTCUTS
     return radiance + TraceLightcut(bounce, surface, rng) * diffuse / PI;
 #else
@@ -1545,8 +1601,10 @@ vec4 Upsample(ivec2 pixel)
     if (ResolveSourcePixel(own) == pixel)
         return imageLoad(u_LowAccum, own);
     vec3 p, n;
-    if (!ReadSurface(uvec2(pixel), p, n))
+    float depth;
+    if (!ReadSurface(uvec2(pixel), p, n, depth))
         return vec4(0);
+    float pDepthError = DepthPlaneError(p, n, depth);
     vec2 uv = (vec2(pixel) - 1.0) * 0.5;
     ivec2 base = ivec2(floor(uv));
     vec2 fraction = fract(uv);
@@ -1564,18 +1622,21 @@ vec4 Upsample(ivec2 pixel)
             ivec2 samplePixel = clamp(base + ivec2(x, y), ivec2(0), maxCoord);
             ivec2 source = ResolveSourcePixel(samplePixel);
             vec3 q, direction;
-            if (!ReadSurface(uvec2(source), q, direction))
+            float qDepth;
+            if (!ReadSurface(uvec2(source), q, direction, qDepth))
                 continue;
+            float qDepthError = DepthPlaneError(q, direction, qDepth);
+            float sampleTolerance = max(planeTolerance, 4.0 * max(pDepthError, qDepthError));
             float separation = max(abs(dot(q - p, n)), abs(dot(q - p, direction)));
             float weight = bilinear * smoothstep(0.90, 0.99, dot(n, direction)) *
-                           (1.0 - smoothstep(0.25 * planeTolerance, planeTolerance, separation));
+                           (1.0 - smoothstep(0.25 * sampleTolerance, sampleTolerance, separation));
             vec4 sampleLighting = imageLoad(u_LowAccum, samplePixel);
             // Interpolate premultiplied irradiance wherever the surfaces agree.
             lighting += vec4(sampleLighting.rgb * sampleLighting.a, sampleLighting.a) * weight;
             total += weight;
         }
     if (total <= 1e-4 || lighting.a <= 1e-4)
-        return ResolveAt(p, n);
+        return ResolveAt(p, n, pDepthError);
     return vec4(lighting.rgb / lighting.a, lighting.a / total);
 }
 
@@ -1592,7 +1653,8 @@ vec4 SurfelHeat(float value, vec3 stops)
 vec4 VisualizeSurfels(uvec2 pixel)
 {
     vec3 p, n;
-    if (!ReadSurface(pixel, p, n))
+    float depth;
+    if (!ReadSurface(pixel, p, n, depth))
         return vec4(0.025, 0.03, 0.04, 1.0);
     vec3 background = vec3(0.065, 0.075, 0.09) * (0.75 + 0.25 * abs(n.z));
     uint cell = SurfelGridLookup(p - u_GridOrigin.xyz);
@@ -1603,6 +1665,8 @@ vec4 VisualizeSurfels(uvec2 pixel)
     uvec2 span = CellSpan(cell);
     if (pc.stage.z == 1u)
         return SurfelHeat(float(span.y - span.x), vec3(16, 48, 128));
+    float pixelSize = WorldPixelSize(p);
+    float planeTolerance = max(0.35 * pixelSize, 2.0 * DepthPlaneError(p, n, depth));
     for (uint entry = span.x; entry < span.y; ++entry)
     {
         uint id = u_CellIds[entry];
@@ -1613,7 +1677,7 @@ vec4 VisualizeSurfels(uvec2 pixel)
             continue;
         vec3 delta = p - s.positionRadius.xyz;
         float distanceToPlane = dot(delta, s.normal.xyz);
-        if (abs(distanceToPlane) > max(0.04 * s.positionRadius.w, 0.35 * WorldPixelSize(p)))
+        if (abs(distanceToPlane) > max(0.04 * s.positionRadius.w, planeTolerance))
             continue;
         float diskDistance = length(delta - s.normal.xyz * distanceToPlane) / s.positionRadius.w;
         if (diskDistance < best || (diskDistance == best && id < selected))
@@ -1632,7 +1696,7 @@ vec4 VisualizeSurfels(uvec2 pixel)
         return SurfelHeat(RelativeNoise(u_Surfels[selected]), vec3(0.25, 0.75, 1.8));
     uint hash = PT_Pcg(selected ^ 0x72435u);
     vec3 color = 0.25 + 0.6 * vec3(hash & 255u, (hash >> 8u) & 255u, (hash >> 16u) & 255u) / 255.0;
-    float line = clamp(WorldPixelSize(p) / u_Surfels[selected].positionRadius.w, 0.035, 0.20);
+    float line = clamp(pixelSize / u_Surfels[selected].positionRadius.w, 0.035, 0.20);
     color *= 1.0 - 0.55 * smoothstep(1.0 - line, 1.0, best);
     color = mix(color, vec3(0.95), 1.0 - smoothstep(0.65 * line, 1.35 * line, best));
     return vec4(color, 1);
@@ -1692,25 +1756,32 @@ void main()
         {
             ivec2 source = ResolveSourcePixel(pixel);
             vec3 p, n;
+            float depth;
             vec4 result = vec4(0);
             uint phase = u_Frame.x % 3u;
-            if (ReadSurface(uvec2(source), p, n))
+            if (ReadSurface(uvec2(source), p, n, depth))
             {
-                result = Gather(p, n, coverage);
+                float pDepthError = DepthPlaneError(p, n, depth);
+                result = Gather(p, n, pDepthError, coverage);
                 candidate = uint(source.y) * u_Config.y + uint(source.x);
                 // Keep reconstruction fixed. Rotate just the gap test so a
                 // covered background cannot starve a sub-2x2 foreground.
                 uvec2 other = uvec2(pixel) * 2u + uvec2(phase & 1u, phase >> 1u);
                 vec3 q, m;
-                if (coverage > 0.0 && all(lessThan(other, u_Config.yz)) && ReadSurface(other, q, m) &&
-                    (dot(n, m) < 0.90 || abs(dot(q - p, n)) > max(0.001, 1.5 * WorldPixelSize(p))))
+                float qDepth;
+                if (coverage > 0.0 && all(lessThan(other, u_Config.yz)) && ReadSurface(other, q, m, qDepth))
                 {
-                    float extra;
-                    Gather(q, m, extra);
-                    if (extra < coverage)
+                    float qDepthError = DepthPlaneError(q, m, qDepth);
+                    float planeTolerance = max(max(0.001, 1.5 * WorldPixelSize(p)), 3.0 * max(pDepthError, qDepthError));
+                    if (dot(n, m) < 0.90 || abs(dot(q - p, n)) > planeTolerance)
                     {
-                        candidate = other.y * u_Config.y + other.x;
-                        coverage = extra;
+                        float extra;
+                        Gather(q, m, qDepthError, extra);
+                        if (extra < coverage)
+                        {
+                            candidate = other.y * u_Config.y + other.x;
+                            coverage = extra;
+                        }
                     }
                 }
             }
@@ -1722,9 +1793,9 @@ void main()
                 {
                     uint i = (phase + offset) % 3u;
                     uvec2 samplePixel = uvec2(pixel) * 2u + uvec2(i & 1u, i >> 1u);
-                    if (all(lessThan(samplePixel, u_Config.yz)) && ReadSurface(samplePixel, p, n))
+                    if (all(lessThan(samplePixel, u_Config.yz)) && ReadSurface(samplePixel, p, n, depth))
                     {
-                        Gather(p, n, coverage);
+                        Gather(p, n, DepthPlaneError(p, n, depth), coverage);
                         candidate = samplePixel.y * u_Config.y + samplePixel.x;
                     }
                 }

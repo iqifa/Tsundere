@@ -283,7 +283,7 @@ namespace
         return entity;
     }
 
-    enum class Suite { Preview, Sphere, Close, Turn, Pitch, Skin, Cutout, Energy, Guiding, Lightcuts, Probes, Main };
+    enum class Suite { Preview, Sphere, Close, FarDepth, Turn, Pitch, Skin, Cutout, Energy, Guiding, Lightcuts, Probes, Main };
 
     void Run(RHIContext& context, Suite suite)
     {
@@ -507,6 +507,59 @@ namespace
             Check(gaps == 0 && dark == 0 && total > 0.05f * frames && change < 0.01f * total,
                   "Stationary corner lost light or flickered");
             std::cout << "PASS: stable near-field GI after camera motion" << std::endl;
+            currentcamera = nullptr;
+            return;
+        }
+        if (suite == Suite::FarDepth)
+        {
+            // At z = 315 one depth step spans ~0.059 world units. A narrow
+            // field of view gives ~0.086 units/pixel even at 96x96, so the
+            // tilted wall produces diagonal plateaus several pixels wide.
+            scene->DestoryEntity(wall);
+            auto& transform = receiver.GetComponent<Component::Transform>();
+            transform.Position.z = -315.0f;
+            transform.Rotation = glm::radians(glm::vec3(8, 20, 0));
+            transform.Scale = glm::vec3(5);
+            camera.SetPose(glm::vec3(0), -90.0f, 0.0f, 1.5f, 0.1f, 1000.0f);
+            view = glm::mat4(1);
+            projection = glm::perspectiveRH_ZO(glm::radians(camera.getFov()), 1.0f, camera.getNear(), camera.getFar());
+            shared->CameraJitterEnabled = true;
+            light.Intensity = 1.0f;
+            light.Ambient = 0.1f;
+            shared->HardwareScene = CreateRef<PathTraceScene>(PathTracing::Backend::RayQuery);
+            shared->HardwareScene->Update(*scene);
+            Check(SurfelGIPass::HasScene(shared->HardwareScene) && surfel->Prepare(), "Far wall GI pipeline");
+
+            // The sun is behind the wall. Verify the fixed ambient control,
+            // then catch flashes on the first frame before any disks exist.
+            setup(false);
+            const auto disabled = measure(1);
+            Check(std::abs(disabled[0].r - 0.1f) < 0.002f, "Far wall ambient control");
+            readback->region = ReadbackPass::Region::Full;
+            setup(true);
+            const auto empty = measure(1);
+            Check(empty[1].a == 0 && empty[0].r < 0.001f, "Uncovered far wall flashed ambient");
+
+            measure(48);
+            const auto anchors = surface(receiver);
+            Check(!anchors.empty(), "No surfels spawned on the far wall");
+            float gaps = 0, peakRed = 0;
+            // Check full-frame coverage and the central 8x8 lighting sample
+            // on every phase of the 16-frame Halton cycle.
+            for (int i = 0; i < 16; ++i)
+            {
+                const auto jitter = shared->Camera.JitterUV;
+                const auto frame = measure(1);
+                Check(shared->Camera.JitterUV != jitter, "Far wall camera jitter did not advance");
+                Check(frame[7].w == 0 && frame[14].x == width * height, "Invalid far wall diagnostics");
+                gaps += frame[14].y; // Pixels below 0.99 coverage.
+                Check(frame[0].r < 0.001f, "Dark far wall flashed under camera jitter");
+                peakRed = std::max(peakRed, frame[0].r);
+            }
+            std::cout << "Far wall anchors/gaps, peak center red: " << anchors.size() << '/' << gaps
+                      << ", " << peakRed << std::endl;
+            Check(gaps == 0, "Far wall coverage dropped under camera jitter");
+            std::cout << "PASS: stable far-depth surfel coverage and deferred lighting" << std::endl;
             currentcamera = nullptr;
             return;
         }
@@ -2189,13 +2242,15 @@ int main(int argc, char** argv) try
     try
     {
         Check(fallback || mode.empty() || mode == "--preview-only" || mode == "--sphere-only" ||
-              mode == "--close-only" || mode == "--turn-only" || mode == "--pitch-only" || mode == "--skin-only" || mode == "--energy-only" || mode == "--cutout-only" ||
+              mode == "--close-only" || mode == "--far-depth-only" || mode == "--turn-only" || mode == "--pitch-only" ||
+              mode == "--skin-only" || mode == "--energy-only" || mode == "--cutout-only" ||
               mode == "--guiding-only" || mode == "--lightcuts-only" || mode == "--probes-only" || mode == "--main-only",
-              "Use --preview-only, --sphere-only, --close-only, --turn-only, --pitch-only, --skin-only, --cutout-only, --energy-only, "
+              "Use --preview-only, --sphere-only, --close-only, --far-depth-only, --turn-only, --pitch-only, --skin-only, --cutout-only, --energy-only, "
               "--guiding-only, --lightcuts-only, --probes-only, --probe-fallback or --main-only");
         if (mode.empty() || mode == "--preview-only") Run(*context, Suite::Preview);
         if (mode.empty() || mode == "--sphere-only") Run(*context, Suite::Sphere);
         if (mode.empty() || mode == "--close-only") Run(*context, Suite::Close);
+        if (mode.empty() || mode == "--far-depth-only") Run(*context, Suite::FarDepth);
         if (mode.empty() || mode == "--turn-only") Run(*context, Suite::Turn);
         if (mode.empty() || mode == "--turn-only" || mode == "--pitch-only") Run(*context, Suite::Pitch);
         if (mode.empty() || mode == "--skin-only") Run(*context, Suite::Skin);

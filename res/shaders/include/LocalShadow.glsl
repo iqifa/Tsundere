@@ -26,7 +26,7 @@ int PointShadowFace(vec3 lightToPos)
     return lightToPos.z >= 0.0 ? 4 : 5;
 }
 
-float SampleLocalShadowSlot(int slot, vec3 position, vec3 normal, vec3 toLight)
+float SampleLocalShadowSlot(int slot, vec3 position, vec3 normal, vec3 toLight, float depthError)
 {
     if (slot < 0 || slot >= u_LocalShadowCount.x || slot >= 16)
         return 1.0;
@@ -58,7 +58,7 @@ float SampleLocalShadowSlot(int slot, vec3 position, vec3 normal, vec3 toLight)
         (2.0 * clip0.w) / max(scaleY * float(extent.y), 1e-6));
 
     // World-space normal offset + small along-light offset match perspective depth nonlinearity.
-    vec3 biasedPosition = position + N * (texelWorld * 2.25 * sinTheta) + L * (texelWorld * 0.35);
+    vec3 biasedPosition = position + N * (texelWorld * 2.25 * sinTheta + depthError) + L * (texelWorld * 0.35);
     vec4 clip = vp * vec4(biasedPosition, 1.0);
     if (clip.w <= 0.0)
         return 1.0;
@@ -78,7 +78,7 @@ float SampleLocalShadowSlot(int slot, vec3 position, vec3 normal, vec3 toLight)
     return visibility / 9.0;
 }
 
-float SamplePointShadow(int baseSlot, vec3 lightPos, vec3 position, vec3 normal)
+float SamplePointShadow(int baseSlot, vec3 lightPos, vec3 position, vec3 normal, float depthError)
 {
     if (baseSlot < 0 || baseSlot + 6 > u_LocalShadowCount.x || baseSlot + 6 > 16)
         return 1.0;
@@ -113,7 +113,7 @@ float SamplePointShadow(int baseSlot, vec3 lightPos, vec3 position, vec3 normal)
         (2.0 * clip0.w) / max(scaleX * float(extent.x), 1e-6),
         (2.0 * clip0.w) / max(scaleY * float(extent.y), 1e-6));
 
-    vec3 biasedPosition = position + N * (texelWorld * 2.25 * sinTheta) + L * (texelWorld * 0.35);
+    vec3 biasedPosition = position + N * (texelWorld * 2.25 * sinTheta + depthError) + L * (texelWorld * 0.35);
     int biasedFace = PointShadowFace(biasedPosition - lightPos);
     int biasedSlot = baseSlot + biasedFace;
     mat4 biasedVP = u_LocalShadowVP[biasedSlot];
@@ -150,9 +150,10 @@ float LocalLightVisibility(int lightIndex, Light light, Surface surface)
         return 1.0;
     int type = LightType(light);
     if (type == LIGHT_SPOT)
-        return SampleLocalShadowSlot(baseSlot, surface.P, surface.N, light.positionType.xyz - surface.P);
+        return SampleLocalShadowSlot(baseSlot, surface.P, surface.N, light.positionType.xyz - surface.P,
+                                     surface.shadowDepthError);
     if (type == LIGHT_POINT || type == LIGHT_AREA)
-        return SamplePointShadow(baseSlot, light.positionType.xyz, surface.P, surface.N);
+        return SamplePointShadow(baseSlot, light.positionType.xyz, surface.P, surface.N, surface.shadowDepthError);
     return 1.0;
 }
 

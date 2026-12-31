@@ -33,9 +33,9 @@ struct Surface
     vec3  diffuseColor;
     vec3  specularColor;
     float shininess;
+    float shadowDepthError; // World-space camera depth uncertainty along N.
 #ifdef TS_RAY_SHADOWS
     uint shadowSeed;
-    float shadowDepthError;
 #endif
 };
 

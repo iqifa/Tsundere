@@ -485,7 +485,7 @@ int main() { try {
         for (int i = 0; i < 4; ++i)
             slopeCSM.atlasUV[i] = {0.5f, 0.5f, 0.5f * (i % 2), 0.5f * (i / 2)};
 
-        const glm::vec3 slopeN = glm::normalize(glm::vec3(std::sin(glm::radians(65.f)), 0.f, std::cos(glm::radians(65.f))));
+        glm::vec3 slopeN = glm::normalize(glm::vec3(std::sin(glm::radians(65.f)), 0.f, std::cos(glm::radians(65.f))));
         const glm::vec3 t1(0.f, 1.f, 0.f);
         const glm::vec3 t2 = glm::normalize(glm::cross(slopeN, t1));
         const float half = 2.0f;
@@ -493,7 +493,7 @@ int main() { try {
         const glm::vec3 p1 =  half * t1 - half * t2;
         const glm::vec3 p2 =  half * t1 + half * t2;
         const glm::vec3 p3 = -half * t1 + half * t2;
-        const glm::vec3 slopeQuad[6] = {p0, p1, p2, p0, p2, p3};
+        glm::vec3 slopeQuad[6] = {p0, p1, p2, p0, p2, p3};
         glm::vec3 blockerQuad[6] = {
             {-1,-1,0.5f}, {1,-1,0.5f}, {1,1,0.5f},
             {-1,-1,0.5f}, {1, 1,0.5f}, {-1,1,0.5f}
@@ -517,12 +517,22 @@ int main() { try {
         glEnableVertexAttribArray(0); glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, nullptr);
         glGenBuffers(1, &svp); glBindBuffer(GL_UNIFORM_BUFFER, svp);
 
-        auto renderSlopeAtlas = [&](bool withBlocker) {
-            glBindFramebuffer(GL_FRAMEBUFFER, sfbo);
+        auto drawSlope = [&](const glm::mat4& vp, bool withBlocker) {
             glUseProgram(shadowProg);
             glUniformMatrix4fv(glGetUniformLocation(shadowProg, "pc.model"), 1, GL_FALSE, &identity[0][0]);
             glBindVertexArray(svao);
             glBindBufferBase(GL_UNIFORM_BUFFER, 0, svp);
+            glBufferData(GL_UNIFORM_BUFFER, sizeof(vp), &vp, GL_DYNAMIC_DRAW);
+            glBindBuffer(GL_ARRAY_BUFFER, svbo);
+            glBufferData(GL_ARRAY_BUFFER, sizeof(slopeQuad), slopeQuad, GL_DYNAMIC_DRAW);
+            glDrawArrays(GL_TRIANGLES, 0, 6);
+            if (withBlocker) {
+                glBufferData(GL_ARRAY_BUFFER, sizeof(blockerQuad), blockerQuad, GL_DYNAMIC_DRAW);
+                glDrawArrays(GL_TRIANGLES, 0, 6);
+            }
+        };
+        auto renderSlopeAtlas = [&](bool withBlocker) {
+            glBindFramebuffer(GL_FRAMEBUFFER, sfbo);
             glClipControl(GL_LOWER_LEFT, GL_ZERO_TO_ONE);
             glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LESS);
             glClearDepth(1.0); glClear(GL_DEPTH_BUFFER_BIT);
@@ -531,15 +541,7 @@ int main() { try {
                 const int ox = (i % 2) * slopeTile, oy = (i / 2) * slopeTile;
                 glViewport(ox, oy, slopeTile, slopeTile);
                 glScissor(ox, oy, slopeTile, slopeTile);
-                glBindBuffer(GL_UNIFORM_BUFFER, svp);
-                glBufferData(GL_UNIFORM_BUFFER, sizeof(glm::mat4), &slopeCSM.viewProj[i], GL_DYNAMIC_DRAW);
-                glBindBuffer(GL_ARRAY_BUFFER, svbo);
-                glBufferData(GL_ARRAY_BUFFER, sizeof(slopeQuad), slopeQuad, GL_DYNAMIC_DRAW);
-                glDrawArrays(GL_TRIANGLES, 0, 6);
-                if (withBlocker) {
-                    glBufferData(GL_ARRAY_BUFFER, sizeof(blockerQuad), blockerQuad, GL_DYNAMIC_DRAW);
-                    glDrawArrays(GL_TRIANGLES, 0, 6);
-                }
+                drawSlope(slopeCSM.viewProj[i], withBlocker);
             }
             glDisable(GL_SCISSOR_TEST); glDisable(GL_DEPTH_TEST);
             glClipControl(GL_LOWER_LEFT, GL_NEGATIVE_ONE_TO_ONE);
@@ -548,19 +550,23 @@ int main() { try {
             glBindVertexArray(vao);
         };
 
-        auto evalSlopeDeferred = [&](bool shadowed) {
+        glm::mat4 receiverInvVP(1);
+        glm::vec3 receiverEye(0, 0, 1);
+        auto evalSlopeDeferred = [&](bool shadowed, glm::vec2 uv = glm::vec2(0.5f), float depth = 0.5f) {
             auto l = directional; l.params.w = shadowed ? 1.f : 0.f;
             lights = {l};
             upload(3, GL_SHADER_STORAGE_BUFFER, 1, lights.data(), lights.size() * sizeof(LightData));
-            glVertexAttrib2f(1, 0.5f, 0.5f);
+            glVertexAttrib2f(1, uv.x, uv.y);
             setTexture(inputs[0], glm::vec4(slopeN, 0.f), 10);
             setTexture(inputs[1], glm::vec4(base, 1.f), 11);
             setTexture(inputs[2], {0.f, 0.5f, 0.f, 0.f}, 12);
-            setTexture(inputs[3], glm::vec4(0.5f), 13);
+            setTexture(inputs[3], glm::vec4(depth), 13);
             setTexture(inputs[4], glm::vec4(0.f), 14);
             setTexture(inputs[5], glm::vec4(0.f), 15);
-            std::array<float, 48> data{}; std::memcpy(data.data(), &identity, sizeof(identity));
-            data[34] = 1.f; data[42] = 1.f;
+            std::array<float, 52> data{};
+            std::memcpy(data.data(), &receiverInvVP, sizeof(receiverInvVP));
+            std::memcpy(data.data() + 32, &receiverEye, sizeof(receiverEye));
+            data[42] = 1.f;
             upload(4, GL_UNIFORM_BUFFER, 0, data.data(), sizeof(data));
             upload(7, GL_UNIFORM_BUFFER, 6, &slopeCSM, sizeof(slopeCSM));
             glActiveTexture(GL_TEXTURE20); glBindTexture(GL_TEXTURE_2D, sdepth);
@@ -594,6 +600,56 @@ int main() { try {
             blockerQuad[i] = 40.f * slopeQuad[i] + glm::vec3(0, 0, 250);
         renderSlopeAtlas(true);
         Close(evalSlopeDeferred(true), glm::vec3(0.f), 0.001f, "CSM distant indoor receiver");
+
+        // Render a tilted wall through a real OpenGL D24 camera buffer. At 300 units
+        // each depth step spans ~0.054 units, larger than the tight last cascade's bias.
+        constexpr int pixels = 32;
+        const auto projection = glm::perspectiveRH_NO(glm::radians(1.2f), 1.f, 0.1f, 1000.f);
+        receiverInvVP = glm::inverse(projection);
+        receiverEye = glm::vec3(0);
+        const glm::vec2 tilt(0.25f, 0.125f);
+        slopeN = glm::normalize(glm::vec3(tilt, 1.f));
+        const glm::vec2 corners[] = {{-4,-4}, {4,-4}, {4,4}, {-4,-4}, {4,4}, {-4,4}};
+        for (int i = 0; i < 6; ++i) {
+            slopeQuad[i] = glm::vec3(corners[i], -300.f - glm::dot(tilt, corners[i]));
+            blockerQuad[i] = slopeQuad[i] + glm::vec3(0, 0, 0.5f);
+        }
+        // Keep the whole row in cascade 3, outside the blend region.
+        slopeCSM.farDepth = {10, 50, 200, 1000};
+        slopeCSM.blendStart = {9, 46, 185, 920};
+        slopeCSM.viewDepthRow = {0, 0, -1, 0};
+        slopeCSM.viewProj[3] = glm::orthoRH_ZO(-4.f, 4.f, -4.f, 4.f, 290.f, 310.f);
+
+        GLuint cameraDepth;
+        glGenTextures(1, &cameraDepth);
+        glBindTexture(GL_TEXTURE_2D, cameraDepth);
+        glTexStorage2D(GL_TEXTURE_2D, 1, GL_DEPTH_COMPONENT24, pixels, pixels);
+        glBindFramebuffer(GL_FRAMEBUFFER, sfbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, cameraDepth, 0);
+        Require(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE, "CSM camera D24 FBO");
+        glClipControl(GL_LOWER_LEFT, GL_NEGATIVE_ONE_TO_ONE);
+        glViewport(0, 0, pixels, pixels);
+        glEnable(GL_DEPTH_TEST);
+        glClear(GL_DEPTH_BUFFER_BIT);
+        drawSlope(projection, false);
+        std::array<float, pixels> row{};
+        glReadPixels(0, pixels / 2, pixels, 1, GL_DEPTH_COMPONENT, GL_FLOAT, row.data());
+        glDisable(GL_DEPTH_TEST);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, sdepth, 0);
+        glDeleteTextures(1, &cameraDepth);
+        Require(row.back() < 1.f && row.back() - row.front() > 16.f / 16777215.f, "CSM insufficient D24 steps");
+
+        // Replay each pixel with its own screen UV in the one-pixel deferred fixture.
+        for (bool blocked : {false, true}) {
+            renderSlopeAtlas(blocked);
+            for (int x = 0; x < pixels; ++x) {
+                const glm::vec2 uv = (glm::vec2(x, pixels / 2) + 0.5f) / float(pixels);
+                const auto reference = evalSlopeDeferred(false, uv, row[x]);
+                Require(reference.r > 0.1f, "CSM far wall reference is dark");
+                Close(evalSlopeDeferred(true, uv, row[x]), blocked ? glm::vec3(0) : reference, 0.001f,
+                    blocked ? "CSM far wall blocker" : "CSM far wall D24 self-shadow acne");
+            }
+        }
 
         glDeleteBuffers(1, &svp); glDeleteBuffers(1, &svbo); glDeleteVertexArrays(1, &svao);
         glDeleteFramebuffers(1, &sfbo); glDeleteTextures(1, &sdepth); glDeleteProgram(shadowProg);
