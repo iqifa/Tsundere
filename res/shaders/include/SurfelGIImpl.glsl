@@ -1008,7 +1008,7 @@ vec3 TraceBounce(vec3 position, vec3 direction, uint sourceFrame, inout uint rng
         radiance += clamp(diffuse, 0.0, 1.0) * HitIrradiance(hit, bounce.position, bounce.geometricNormal, sourceFrame);
     if (u_Config.x == 0u)
         return radiance;
-    Surface surface = Surface(bounce.position, bounce.shadingNormal, -direction, vec3(0), vec3(0), 0.0);
+    Surface surface = Surface(bounce.position, bounce.shadingNormal, -direction, vec3(0), vec3(0), 0.0, 0.0);
 #ifdef TS_SURFEL_LIGHTCUTS
     return radiance + TraceLightcut(bounce, surface, rng) * diffuse / PI;
 #else
