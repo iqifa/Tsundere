@@ -95,10 +95,10 @@ vec3 sampleWaterDepth(vec2 uv, int mode)
     if (mode == WATER_DEPTH_STEP)
     {
         // Nearest alone loses the subpixel shift. Reject a large jump in
-        // reciprocal depth (approximately 1 - z) before interpolating.
+        // reciprocal depth (approximately proportional to z) before interpolating.
         vec2 lo = min(z.xy, z.zw), hi = max(z.xy, z.zw);
-        float nearest = min(lo.x, lo.y), farthest = max(hi.x, hi.y);
-        if (farthest - nearest > 0.10 * (1.0 - nearest))
+        float nearest = max(hi.x, hi.y), farthest = min(lo.x, lo.y);
+        if (nearest - farthest > 0.10 * nearest)
             f = step(vec2(0.5), f);
         vec2 rows = mix(z.wx, z.zy, f.x);
         return vec3(uv, mix(rows.x, rows.y, f.y));
@@ -108,16 +108,17 @@ vec3 sampleWaterDepth(vec2 uv, int mode)
     // Filter the refined hit without including clear depth or unrelated layers.
     vec2 pairZ = mix(z.wx, z.zy, step(0.5, f.x));
     float center = mix(pairZ.x, pairZ.y, step(0.5, f.y));
-    if (center >= 1.0 || abs(invViewProj[2][3]) < 1e-6) return vec3(uv, center);
+    if (center <= 0.0 || abs(invViewProj[2][3]) < 1e-6) return vec3(uv, center);
 
     // Clip W is linear view depth here. Reject a 6-15% jump in its reciprocal.
     float invW = (invViewProj * vec4(uv * 2.0 - 1.0, DeviceDepthToClipZ(center), 1.0)).w;
-    float dz = invViewProj[2][3] * (DeviceDepthToClipZ(1.0) - DeviceDepthToClipZ(0.0));
-    float scale = abs(dz) / max(invW, 1e-6);
-    vec4 jump = (center - z) * scale;
+    // d(1/W)/dz is positive for reversed Z. Nearer samples have positive slope.
+    float scale = invViewProj[2][3] / max(invW, 1e-6);
+    vec4 jump = (z - center) * scale;
     vec4 w = vec4(1.0 - f.x, f.x, f.x, 1.0 - f.x) * vec4(f.y, f.y, 1.0 - f.y, 1.0 - f.y);
-    w *= (1.0 - smoothstep(0.06, 0.15, abs(jump))) * (1.0 - step(1.0, z));
-    float depth = dot(w, z) / max(dot(w, vec4(1.0)), 1e-6);
+    w *= (1.0 - smoothstep(0.06, 0.15, abs(jump))) * step(1e-7, z);
+    float weight = dot(w, vec4(1.0));
+    float depth = weight > 1e-6 ? dot(w, z) / weight : center;
     if (mode != WATER_DEPTH_RESOLVE) return vec3(uv, depth);
 
     // Bilinear color sampling can pull foreground across a depth edge.
@@ -130,7 +131,7 @@ vec3 sampleWaterDepth(vec2 uv, int mode)
                          textureLod(u_OpaqueDepth, vec2(uv.x, hi.y), 0.0).r);
     // Opposing slopes cancel on a plane, even at a grazing angle. Shift the
     // color lookup away from a nearer silhouette by at most two texels.
-    vec4 slope = (center - adjacent) * scale;
+    vec4 slope = (adjacent - center) * scale;
     vec2 edge = smoothstep(0.07, 0.16, slope.xy + slope.zw);
     vec4 nearer = smoothstep(0.07, 0.16, slope);
     vec2 away = (nearer.xy - nearer.zw) * edge;
@@ -170,8 +171,7 @@ bool traceWaterRay(vec3 origin, vec3 ray, vec3 sideNormal, bool transmission, ou
     vec4 a = jitteredViewProj * vec4(origin, 1.0);
     vec4 d = jitteredViewProj * vec4(ray, 0.0);
     float extent = 3.0;
-    float nearZ = DeviceDepthToClipZ(0.0);
-    clipWaterRay(a.z - nearZ * a.w, d.z - nearZ * d.w, extent);
+    clipWaterRay(a.z, d.z, extent);
     clipWaterRay(a.w - a.z, d.w - d.z, extent);
     clipWaterRay(a.w + a.x, d.w + d.x, extent);
     clipWaterRay(a.w - a.x, d.w - d.x, extent);
@@ -190,12 +190,12 @@ bool traceWaterRay(vec3 origin, vec3 ray, vec3 sideNormal, bool transmission, ou
     int steps = int(clamp(ceil(max(span.x, span.y)), 8.0, 48.0));
     float lo = 0.0;
     bool occluded = false;
-    vec4 lastVisible = vec4(start, 1.0);
+    vec4 lastVisible = vec4(start, 0.0);
     for (int i = 1; i <= steps; ++i)
     {
         float hi = float(i) / float(steps);
         vec4 probe = sampleRay(start, delta, hi, false);
-        if (probe.z < probe.w || probe.w >= 1.0)
+        if (probe.z > probe.w || probe.w <= 0.0)
         {
             lastVisible = probe;
             lo = hi;
@@ -213,7 +213,7 @@ bool traceWaterRay(vec3 origin, vec3 ray, vec3 sideNormal, bool transmission, ou
             float mid = (left + right) * 0.5;
             float t = (mid / extent) * b.w / (a.w + mid * d.w);
             vec4 candidate = sampleRay(start, delta, t, transmission);
-            if (candidate.z < candidate.w || candidate.w >= 1.0)
+            if (candidate.z > candidate.w || candidate.w <= 0.0)
             {
                 left = mid;
                 lastVisible = candidate;
@@ -239,7 +239,7 @@ bool traceWaterRay(vec3 origin, vec3 ray, vec3 sideNormal, bool transmission, ou
         // At a subpixel contact the first step may already be occluded.
         if (transmission && left == 0.0)
             lastVisible = sampleRay(start, delta, 0.0, false);
-        if (transmission && hit.thickness == 0.0 && lastVisible.w < 1.0)
+        if (transmission && hit.thickness == 0.0 && lastVisible.w > 0.0)
         {
             vec3 background = ReconstructWorldPosition(lastVisible.xy, lastVisible.w, invViewProj);
             float column = dot(background - origin, sideNormal);
@@ -268,7 +268,7 @@ bool sampleRefraction(vec3 p, vec3 normal, vec3 ray, out WaterHit hit)
     // over its water path. A foreground sample must not bleed through the water.
     vec2 uv = mix(SceneTextureUV(), hit.uv, weight);
     vec3 samplePoint = sampleWaterDepth(uv, WATER_DEPTH_RESOLVE);
-    if (samplePoint.z < 1.0)
+    if (samplePoint.z > 0.0)
     {
         vec3 receiver = ReconstructWorldPosition(uv, samplePoint.z, invViewProj);
         float thickness = dot(p - receiver, normal);

@@ -710,7 +710,7 @@ public:
 		RDGTextureDesc depthCopyDesc;
 		depthCopyDesc.width = m_Width;
 		depthCopyDesc.height = m_Height;
-		depthCopyDesc.format = Format::D24_UNORM_S8_UINT;
+		depthCopyDesc.format = Format::D32_SFLOAT_S8_UINT;
 		depthCopyDesc.usage = TextureUsage::DepthStencil | TextureUsage::Sampled | TextureUsage::TransferDst;
 		depthCopyDesc.minFilter = FilterMode::Nearest;
 		depthCopyDesc.magFilter = FilterMode::Nearest;
@@ -725,7 +725,7 @@ public:
 			builder.SetColorOutput(1, builder.ReadTexture("DeferredLight.SoftFull", RGAccess::RenderTarget), RGLoadOp::Load);
 			builder.SetColorOutput(2, builder.ReadTexture("DeferredLight.SoftVisible", RGAccess::RenderTarget), RGLoadOp::Load);
 		}
-		builder.SetDepthOutput(m_Depth, RGLoadOp::Load, 1.0f, false);
+		builder.SetDepthOutput(m_Depth, RGLoadOp::Load, 0.0f, false);
 		builder.SetStencilOps(RGLoadOp::Load, 0);
 
 		VertexLayout volumeLayout;
@@ -741,7 +741,7 @@ public:
 			desc.cullMode = CullMode::None;
 			desc.depthTest = true;
 			desc.depthWrite = false;
-			desc.depthOp = CompareOp::Less;
+			desc.depthOp = CompareOp::Greater;
 			desc.colorWriteEnable = false;
 			desc.pushConstantSize = sizeof(LightVolumePushConstants);
 			// Depth-Fail (Carmack's Reverse) on bit 7, restricted to Lit pixels (bit 0 == 1).
@@ -1128,7 +1128,7 @@ public:
 		m_Outputs[0] = builder.CreateTexture("SceneColor", desc);
 		desc.format = Format::RG16F;
 		m_Outputs[1] = builder.CreateTexture("Velocity", desc);
-		desc.format = Format::D24_UNORM_S8_UINT;
+		desc.format = Format::D32_SFLOAT_S8_UINT;
 		desc.usage = TextureUsage::DepthStencil | TextureUsage::Sampled |
 			TextureUsage::TransferSrc | TextureUsage::TransferDst;
 		desc.minFilter = FilterMode::Nearest;
@@ -1149,13 +1149,13 @@ public:
 			builder.SetColorOutput(2, builder.ReadTexture("DeferredLight.SoftFull", RGAccess::RenderTarget), RGLoadOp::Load);
 			builder.SetColorOutput(3, builder.ReadTexture("DeferredLight.SoftVisible", RGAccess::RenderTarget), RGLoadOp::Load);
 		}
-		builder.SetDepthOutput(m_Outputs[2], RGLoadOp::Load);
+		builder.SetDepthOutput(m_Outputs[2], RGLoadOp::Load, 0.0f);
 
 		PipelineDesc pipe;
 		pipe.cullMode = CullMode::Back;
 		pipe.depthTest = true;
 		pipe.depthWrite = true;
-		pipe.depthOp = CompareOp::LessEqual;
+		pipe.depthOp = CompareOp::GreaterEqual;
 		pipe.pushConstantSize = sizeof(DrawPushConstants);
 		if (!builder.GetRenderingSignature(pipe.renderingSignature))
 			return;
@@ -1195,7 +1195,7 @@ public:
 		m_Renderer.UploadFrame(*m_Scene, *m_FrameData, textures.shadow, false, textures.localShadow);
 		auto& cmd = context.GetCmd();
 		cmd.SetDepthTest(true);
-		cmd.SetDepthFunc(CompareOp::LessEqual);
+		cmd.SetDepthFunc(CompareOp::GreaterEqual);
 		ForwardMeshRenderer::VisitReadyMeshes(*m_Scene, *m_FrameData,
 			[&](const Ref<RHIMesh>& mesh, const Ref<Engine::Material>& material,
 				const glm::mat4& model, const glm::mat4& previous)

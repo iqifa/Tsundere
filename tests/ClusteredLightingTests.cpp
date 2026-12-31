@@ -97,13 +97,14 @@ int main() try {
     glewExperimental = GL_TRUE;
     Require(glewInit() == GLEW_OK, "GLEW init");
     glGetError();
+    glClipControl(GL_LOWER_LEFT, GL_ZERO_TO_ONE);
     GLuint cull = Program("res/shaders/ClusterLightCulling.shader");
     GLuint shade = Program("res/shaders/ClusterLocalLight.shader");
 
     Frame frame{};
     frame.eye = { 5, -2, 3, 1 };
     frame.view = glm::lookAt(glm::vec3(frame.eye), glm::vec3(0), glm::vec3(0,1,0));
-    frame.projection = glm::perspective(glm::radians(70.0f), float(Width)/Height, 0.25f, 64.0f);
+    frame.projection = glm::perspectiveRH_ZO(glm::radians(70.0f), float(Width)/Height, 64.0f, 0.25f);
     frame.projection[2][0] += 0.6f / Width;
     frame.projection[2][1] -= 0.4f / Height;
     frame.inverseVP = glm::inverse(frame.projection * frame.view);
@@ -117,7 +118,7 @@ int main() try {
         const auto p = y*Width+x;
         float viewDepth = x < Width/2 ? 2.0f : 9.0f;
         auto clip = frame.projection * glm::vec4(0,0,-viewDepth,1);
-        depth[p] = glm::vec4(y==0 ? 1.0f : clip.z/clip.w*0.5f+0.5f);
+        depth[p] = glm::vec4(y==0 ? 0.0f : clip.z/clip.w);
         normal[p] = glm::vec4(towardEye, float(y%4)); // lit, unlit, clear coat, subsurface
     }
     Texture(10,GL_RGBA32F,normal);

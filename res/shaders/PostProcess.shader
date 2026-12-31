@@ -75,9 +75,6 @@ float ViewDepth(vec2 uv)
     ivec2 size = textureSize(u_Auxiliary, 0);
     ivec2 pixel = clamp(ivec2(uv * vec2(size)), ivec2(0), size - 1);
     float depth = texelFetch(u_Auxiliary, pixel, 0).r;
-#ifndef TS_VULKAN
-    depth = depth * 2.0 - 1.0;
-#endif
     // For the perspective matrix, z_ndc = -projection[2][2] - projection[3][2] / z_view.
     return abs(v_Settings.y) / max(abs(depth + v_Settings.x), 0.00001);
 }

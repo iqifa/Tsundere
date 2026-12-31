@@ -29,7 +29,7 @@ public:
     }
     Format GetDepthAttachmentFormat() const override
     {
-        return m_HasDepthStencil ? Format::D24_UNORM_S8_UINT : Format::Unknown;
+        return m_HasDepthStencil ? Format::D32_SFLOAT_S8_UINT : Format::Unknown;
     }
     uint32_t GetSampleCount() const override { return m_Samples; }
 

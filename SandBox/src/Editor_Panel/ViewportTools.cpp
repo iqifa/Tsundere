@@ -9,11 +9,6 @@
 
 namespace
 {
-#ifdef RenderAPI_Vulkan
-	constexpr float NearClipDepth = 0.0f;
-#else
-	constexpr float NearClipDepth = -1.0f;
-#endif
 	constexpr float HandlePixels = 72.0f;
 	constexpr float HitPixels = 7.0f;
 	constexpr int UniformScale = 3;
@@ -36,7 +31,7 @@ namespace
 		bool Project(const glm::vec3& world, glm::vec2& screen) const
 		{
 			const glm::vec4 clip = viewProjection * glm::vec4(world, 1.0f);
-			if (clip.w <= 0.0f || clip.z < NearClipDepth * clip.w || clip.z > clip.w)
+			if (clip.w <= 0.0f || clip.z < 0.0f || clip.z > clip.w)
 				return false;
 			// The viewport image displays its texture with V flipped.
 			screen = origin + (glm::vec2(clip) / clip.w * glm::vec2(0.5f, -0.5f) + 0.5f) * size;
@@ -54,8 +49,8 @@ namespace
 	entt::entity PickMesh(const Scene& scene, const ViewportProjection& viewport, glm::vec2 mouse)
 	{
 		const glm::mat4 inverseViewProjection = glm::inverse(viewport.viewProjection);
-		const glm::vec3 nearPoint = viewport.Unproject(mouse, NearClipDepth, inverseViewProjection);
-		const glm::vec3 farPoint = viewport.Unproject(mouse, 1.0f, inverseViewProjection);
+		const glm::vec3 nearPoint = viewport.Unproject(mouse, 1.0f, inverseViewProjection);
+		const glm::vec3 farPoint = viewport.Unproject(mouse, 0.0f, inverseViewProjection);
 		const glm::vec3 direction = farPoint - nearPoint;
 		SceneRaycast::Options options;
 		options.cullBackFaces = true;

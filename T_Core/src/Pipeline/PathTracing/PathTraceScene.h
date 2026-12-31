@@ -171,6 +171,7 @@ public:
 	uint64_t GetShadingRevision() const { return m_ShadingRevision; }
 	bool HasTransparentMaterials() const { return m_HasTransparent; }
 	bool HasWater() const { return m_HasWater; }
+	bool HasLightSources() const { return m_HasActiveLights || m_HasEmission; }
 	bool IsOpaqueRayTarget(uint32_t materialIndex) const
 	{
 		return materialIndex >= m_MaterialMasks.size() || (m_MaterialMasks[materialIndex] & 1u) != 0;
@@ -224,6 +225,7 @@ private:
 	uint64_t m_ShadingRevision = 0;
 	bool m_HasTransparent = false, m_HasCutout = false;
 	bool m_HasWater = false;
+	bool m_HasActiveLights = false, m_HasEmission = false;
 	std::vector<uint8_t> m_MaterialMasks;
 	UpdateInfo m_LastUpdate;
 	std::string m_Status;

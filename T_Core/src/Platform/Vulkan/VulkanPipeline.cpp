@@ -65,13 +65,23 @@ namespace VulkanPipelineUtil {
 		if (!vkContext || vkContext->GetPhysicalDevice() == VK_NULL_HANDLE)
 			return requested;
 
+		// Camera depth is sampled as float32 and the deferred passes use its stencil bits.
+		const bool cameraDepth = requested == Format::D32_SFLOAT_S8_UINT;
+		VkFormatFeatureFlags required = VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT;
+		if (cameraDepth)
+			required |= VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
 		const Format candidates[] = { requested, Format::D32_SFLOAT_S8_UINT, Format::D32_SFLOAT, Format::D24_UNORM_S8_UINT };
 		for (Format candidate : candidates)
 		{
 			VkFormatProperties properties{};
 			vkGetPhysicalDeviceFormatProperties(vkContext->GetPhysicalDevice(), ToVkFormat(candidate), &properties);
-			if ((properties.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0)
+			if ((properties.optimalTilingFeatures & required) == required)
 				return candidate;
+			if (cameraDepth)
+			{
+				Error_Core("Camera depth requires sampled D32_SFLOAT_S8_UINT depth-stencil attachments");
+				return Format::Unknown;
+			}
 		}
 
 		Error_Core("No Vulkan depth attachment format is supported");

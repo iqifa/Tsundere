@@ -82,7 +82,7 @@ void main()
     ivec2 pixel = clamp(ivec2(uv * vec2(size)), ivec2(0), size - 1);
     float depth = texelFetch(u_Depth, pixel, 0).r;
     vec3 normal = texelFetch(u_Normal, pixel, 0).xyz;
-    if (depth < 1.0 && dot(normal, normal) > 0.5)
+    if (depth > 0.0 && dot(normal, normal) > 0.5)
     {
         vec3 p = ReconstructWorldPosition((vec2(pixel) + 0.5) / vec2(size), depth, u_InvViewProj);
         vec3 referenceNormal = u_Config.w != 0u ? normal : u_Anchors[index].normal.xyz;

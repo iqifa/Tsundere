@@ -62,7 +62,7 @@ void main()
 {
     ivec2 pixel = ivec2(gl_FragCoord.xy);
     float depth = texelFetch(u_Depth, pixel, 0).r;
-    if (depth >= 1.0)
+    if (depth <= 0.0)
         discard;
 
     vec2 uv = gl_FragCoord.xy / u_ViewportSize;

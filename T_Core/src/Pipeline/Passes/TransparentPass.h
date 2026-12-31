@@ -13,11 +13,12 @@ public:
 		desc.cullMode = CullMode::Back;
 		desc.depthTest = true;
 		desc.depthWrite = false;
+		desc.depthOp = CompareOp::GreaterEqual;
 		desc.srcBlend = BlendFactor::SrcAlpha;
 		desc.dstBlend = BlendFactor::OneMinusSrcAlpha;
 		desc.pushConstantSize = sizeof(DrawPushConstants);
 		desc.renderingSignature.colorFormats = { Format::RGBA8_UNORM };
-		desc.renderingSignature.depthFormat = Format::D24_UNORM_S8_UINT;
+		desc.renderingSignature.depthFormat = Format::D32_SFLOAT_S8_UINT;
 		m_MeshRenderer.ConfigurePipeline(std::move(desc));
 	}
 
@@ -79,21 +80,22 @@ public:
 		pipeDesc.cullMode = CullMode::Back;
 		pipeDesc.depthTest = true;
 		pipeDesc.depthWrite = false;
+		pipeDesc.depthOp = CompareOp::GreaterEqual;
 		pipeDesc.srcBlend = BlendFactor::SrcAlpha;
 		pipeDesc.dstBlend = BlendFactor::OneMinusSrcAlpha;
 		pipeDesc.pushConstantSize = sizeof(DrawPushConstants);
 		pipeDesc.renderingSignature.colorFormats = { color.format };
-		pipeDesc.renderingSignature.depthFormat = Format::D24_UNORM_S8_UINT;
+		pipeDesc.renderingSignature.depthFormat = Format::D32_SFLOAT_S8_UINT;
 		m_MeshRenderer.ConfigurePipeline(std::move(pipeDesc));
 
 		m_SceneColor = builder.CreateTexture("SceneColor", color);
 		builder.WriteTexture(m_SceneColor, RGAccess::CopyDst);
 		builder.SetColorOutput(0, m_SceneColor, RGLoadOp::Load);
-		builder.SetDepthOutput(m_OpaqueDepth, RGLoadOp::Load, 1.0f, true);
+		builder.SetDepthOutput(m_OpaqueDepth, RGLoadOp::Load, 0.0f, true);
 
 		// Sample a copy so OpenGL can keep the original bound for depth testing.
 		RDGTextureDesc depth = color;
-		depth.format = Format::D24_UNORM_S8_UINT;
+		depth.format = Format::D32_SFLOAT_S8_UINT;
 		depth.usage = TextureUsage::Sampled | TextureUsage::TransferDst;
 		depth.minFilter = FilterMode::Nearest;
 		depth.magFilter = FilterMode::Nearest;

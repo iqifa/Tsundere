@@ -374,7 +374,7 @@ namespace
             m_MotionPath = lightcuts ? "build/surfel-gi-tests/sponza-lightcuts-motion.csv" :
                 (multiBounce ? "build/surfel-gi-tests/sponza-motion.csv" : "build/surfel-gi-tests/sponza-single-motion.csv");
             m_Frame->IBLEnabled = false;
-            m_Projection = glm::perspectiveRH_ZO(glm::radians(55.f), float(Width) / Height, 0.05f, 80.f);
+            m_Projection = glm::perspectiveRH_ZO(glm::radians(55.f), float(Width) / Height, 80.f, 0.05f);
         }
 
         void Graph(bool gi, bool probes, const Ref<ViewCapturePass>& capture = {})
@@ -657,7 +657,7 @@ namespace
                               glm::uvec2(2560,1440), glm::uvec2(3840,2160)})
             {
                 m_Size = size;
-                m_Projection = glm::perspectiveRH_ZO(glm::radians(55.f), float(size.x) / size.y, 0.05f, 80.f);
+                m_Projection = glm::perspectiveRH_ZO(glm::radians(55.f), float(size.x) / size.y, 80.f, 0.05f);
                 Graph(true, true);
                 for (int side = 0; side < 3; ++side)
                 {
@@ -827,9 +827,9 @@ namespace
                 Render();
             m_Context.WaitIdle();
             const double cutoff = luminance(m_Probe->Read());
-            Check(cutoff < 0.01 * steady, "Stale surfel lighting survived the light cutoff");
             csv << "cutoff,12," << cutoff << ',' << steady << '\n';
             std::cout << "Relight cutoff after 12 frames " << cutoff << '\n';
+            Check(cutoff < 0.01 * steady, "Stale surfel lighting survived the light cutoff");
         }
 
         void ThinWall(const Ref<RHIShader>& shader, std::ostream& csv)

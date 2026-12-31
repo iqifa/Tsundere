@@ -330,7 +330,7 @@ void main()
     values[2] = normal / 64.0;
     vec2 moments = vec2(0.4, 0.17); // Mean 0.4 and variance 0.01.
     values[3] = vec4(SurfelVisibility(moments, 0.35), SurfelVisibility(moments, 0.80),
-                     SurfelVisibility(vec2(0.4, 0.16), 0.80), 0);
+                     SurfelVisibility(vec2(0.4, 0.16), 0.80), texelFetch(u_CameraDepth, center, 0).r);
     uint first = SurfelRayPrefix(12u, 16u, 8u);
     uint second = SurfelRayPrefix(14u, 16u, 8u);
     uint end = SurfelRayPrefix(16u, 16u, 8u);

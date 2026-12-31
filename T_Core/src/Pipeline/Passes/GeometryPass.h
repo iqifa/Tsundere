@@ -40,7 +40,7 @@ public:
 		RDGTextureDesc depthDesc;
 		depthDesc.width = m_Width;
 		depthDesc.height = m_Height;
-		depthDesc.format = Format::D24_UNORM_S8_UINT;
+		depthDesc.format = Format::D32_SFLOAT_S8_UINT;
 		depthDesc.usage = TextureUsage::DepthStencil | TextureUsage::Sampled | TextureUsage::TransferSrc;
 		depthDesc.minFilter = FilterMode::Nearest;
 		depthDesc.magFilter = FilterMode::Nearest;
@@ -88,7 +88,7 @@ public:
 
 			if (usePreZ)
 			{
-				builder.SetDepthOutput(prepassDepthMS, RGLoadOp::Load, 1.0f, true);
+				builder.SetDepthOutput(prepassDepthMS, RGLoadOp::Load, 0.0f, true);
 			}
 			else
 			{
@@ -96,7 +96,7 @@ public:
 				depthMSDesc.sampleCount = m_SampleCount;
 				depthMSDesc.usage = TextureUsage::DepthStencil;
 				RGTextureHandle depthMS = builder.CreateTexture("DepthMS", depthMSDesc);
-				builder.SetDepthOutput(depthMS, RGLoadOp::Clear, 1.0f);
+				builder.SetDepthOutput(depthMS, RGLoadOp::Clear, 0.0f);
 				builder.SetDepthResolve(m_Depth);
 			}
 		}
@@ -105,9 +105,9 @@ public:
 			builder.SetColorOutput(0, m_SceneColor, RGLoadOp::Clear, { 0.0f, 0.0f, 0.0f, 0.0f });
 			builder.SetColorOutput(1, m_Velocity, RGLoadOp::Clear, { 0.0f, 0.0f, 0.0f, 0.0f });
 			if (usePreZ)
-				builder.SetDepthOutput(m_Depth, RGLoadOp::Load, 1.0f, true);
+				builder.SetDepthOutput(m_Depth, RGLoadOp::Load, 0.0f, true);
 			else
-				builder.SetDepthOutput(m_Depth, RGLoadOp::Clear, 1.0f);
+				builder.SetDepthOutput(m_Depth, RGLoadOp::Clear, 0.0f);
 		}
 
 		if (m_FrameData->DenoiseShadows())
@@ -135,7 +135,7 @@ public:
 			m_CubePipeline.reset();
 		}
 		m_CubePipelineDesc.depthWrite = !m_UsingPreZ;
-		m_CubePipelineDesc.depthOp = m_UsingPreZ ? CompareOp::LessEqual : CompareOp::Less;
+		m_CubePipelineDesc.depthOp = m_UsingPreZ ? CompareOp::GreaterEqual : CompareOp::Greater;
 
 		// 这些资源会在图执行结束后被 ExampleLayer 读取并显示。
 		builder.Export(m_SceneColor);
@@ -185,7 +185,7 @@ public:
 		RHITexture2D* ao = m_AO.id != InvalidResourceId
 			? context.GetTexture(m_AO) : nullptr;
 		cmd.SetDepthTest(true);
-		cmd.SetDepthFunc(m_UsingPreZ ? CompareOp::LessEqual : CompareOp::Less);
+		cmd.SetDepthFunc(m_CubePipelineDesc.depthOp);
 		m_MeshRenderer.UploadFrame(*m_Scene, *m_FrameData, shadow, false, localShadow);
 		ForwardMeshRenderer::Textures textures{ shadow, nullptr, nullptr, ao };
 		textures.localShadow = localShadow;

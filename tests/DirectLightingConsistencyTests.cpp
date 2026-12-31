@@ -108,7 +108,7 @@ static void TestCascadeFit()
 {
     // A tall atrium can have a nearby floor and an off-screen roof hundreds
     // of units upstream. Both must be present in the same light projection.
-    const auto camera = glm::perspectiveRH_ZO(glm::radians(45.f), 1.2f, 0.1f, 1000.f);
+    const auto camera = glm::perspectiveRH_ZO(glm::radians(45.f), 1.2f, 1000.f, 0.1f);
     const auto large = DirectionalCSM::FitCamera(glm::mat4(1), camera, 0.1f, 1000.f, {0,-1,0}, 1024, 0.f);
     Require(std::abs(large.farDepth.w - 1000.f) < 0.01f && large.farDepth.x < 10.f, "Camera CSM range");
     for (float distance : {4.f, 35.f, 150.f, 350.f})
@@ -124,10 +124,11 @@ static void TestCascadeFit()
     Require(std::abs(capped.farDepth.w - 50.f) < 0.001f, "Explicit CSM range");
     const auto view = glm::lookAtRH(glm::vec3(3, 7, -4), glm::vec3(-1, 0, 2), glm::vec3(0, 1, 0));
     const auto inverseView = glm::inverse(view);
-    for (bool zeroToOne : {false, true})
+    // Frustum fitting depends on the camera rays, independent of the depth order.
+    for (bool reversed : {false, true})
     {
-        auto proj = zeroToOne ? glm::perspectiveRH_ZO(1.f, 1.8f, 0.1f, 300.f)
-                              : glm::perspectiveRH_NO(1.f, 1.8f, 0.1f, 300.f);
+        auto proj = reversed ? glm::perspectiveRH_ZO(1.f, 1.8f, 300.f, 0.1f)
+                             : glm::perspectiveRH_ZO(1.f, 1.8f, 0.1f, 300.f);
         const auto csm = DirectionalCSM::Fit(view, proj, 0.1f, 50.f, {0,-1,0}, 682, 40.f);
         Require(std::abs(csm.farDepth.w - 50.f) < 0.001f, "CSM distance limit");
         for (int i = 0; i < 4; ++i)
@@ -152,7 +153,7 @@ static void TestCascadeDepthRaster()
     constexpr int tile = 32;
     constexpr int atlas = tile * 2;
     const glm::mat4 identity(1);
-    const auto csm = DirectionalCSM::Fit(identity, glm::perspectiveRH_NO(1.f, 1.f, 0.1f, 300.f),
+    const auto csm = DirectionalCSM::Fit(identity, glm::perspectiveRH_ZO(1.f, 1.f, 300.f, 0.1f),
         0.1f, 50.f, {0,-1,0}, tile, 40.f);
     const GLuint program = Program("res/shaders/ShadowMapDepth.shader");
     glUseProgram(program);
@@ -165,7 +166,6 @@ static void TestCascadeDepthRaster()
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, depth, 0);
     glDrawBuffer(GL_NONE); glReadBuffer(GL_NONE);
     Require(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE, "CSM depth atlas FBO");
-    glClipControl(GL_LOWER_LEFT, GL_ZERO_TO_ONE);
     glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LESS);
     glClearDepth(1.0); glClear(GL_DEPTH_BUFFER_BIT); glEnable(GL_SCISSOR_TEST);
     glGenVertexArrays(1, &vao); glBindVertexArray(vao);
@@ -189,7 +189,7 @@ static void TestCascadeDepthRaster()
         glReadPixels(x,y,1,1,GL_DEPTH_COMPONENT,GL_FLOAT,&corner);
         Require(std::abs(center - expected.z) < 0.0001f && corner == 1.f, "CSM caster depth or atlas viewport");
     }
-    glDisable(GL_SCISSOR_TEST); glDisable(GL_DEPTH_TEST); glClipControl(GL_LOWER_LEFT, GL_NEGATIVE_ONE_TO_ONE);
+    glDisable(GL_SCISSOR_TEST); glDisable(GL_DEPTH_TEST);
     glDeleteBuffers(1,&view); glDeleteBuffers(1,&vertices); glDeleteVertexArrays(1,&vao);
     glDeleteFramebuffers(1,&fbo); glDeleteTextures(1,&depth); glDeleteProgram(program);
 }
@@ -302,6 +302,7 @@ int main() { try {
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR,4);glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR,5);
     auto window=glfwCreateWindow(4,4,"lighting test",nullptr,nullptr);Require(window,"GL context");
     glfwMakeContextCurrent(window);glewExperimental=GL_TRUE;Require(glewInit()==GLEW_OK,"GLEW");glGetError();
+    glClipControl(GL_LOWER_LEFT, GL_ZERO_TO_ONE);
     TestShadowDenoise();
     TestCascadeDepthRaster();
     GLuint forward=Program("res/shaders/MaterialTest.shader"), deferred=Program("res/shaders/DeferredLight.shader");
@@ -318,7 +319,10 @@ int main() { try {
     auto upload=[&](int i,GLenum target,int binding,const void* data,size_t size) {
         glBindBuffer(target,buffers[i]);glBufferData(target,size,data,GL_DYNAMIC_DRAW);glBindBufferBase(target,binding,buffers[i]);
     };
-    glm::mat4 camera[]={identity,identity,identity};upload(0,GL_UNIFORM_BUFFER,2,camera,sizeof(camera));
+    // Place the forward triangle at depth 0.5, matching the synthetic GBuffer.
+    const auto vp = glm::orthoRH_ZO(-1.f, 1.f, -1.f, 1.f, 1.f, -1.f);
+    const auto invVP = glm::inverse(vp);
+    glm::mat4 camera[]={vp,vp,vp};upload(0,GL_UNIFORM_BUFFER,2,camera,sizeof(camera));
     std::array<float,40> frame{};frame[14]=1;upload(1,GL_UNIFORM_BUFFER,1,frame.data(),sizeof(frame));
     GLuint fbo;glGenFramebuffers(1,&fbo);glBindFramebuffer(GL_FRAMEBUFFER,fbo);
     GLuint color=Texture(GL_RGBA32F),motion=Texture(GL_RGBA32F);
@@ -362,7 +366,7 @@ int main() { try {
             setTexture(inputs[0],{0,0,1,0},10);setTexture(inputs[1],glm::vec4(base,1),11);
             setTexture(inputs[2],{metallic,rough,0,0},12);setTexture(inputs[3],glm::vec4(0.5f),13);
             setTexture(inputs[4],glm::vec4(0),14);setTexture(inputs[5],glm::vec4(0),15);
-            std::array<float,48> data{};std::memcpy(data.data(),&identity,sizeof(identity));
+            std::array<float,52> data{};std::memcpy(data.data(),&invVP,sizeof(invVP));
             data[34]=1;data[42]=float(lights.size());upload(4,GL_UNIFORM_BUFFER,0,data.data(),sizeof(data));glUseProgram(deferred);
         }
         upload(7, GL_UNIFORM_BUFFER, isForward ? 0 : 6, &cascades, sizeof(cascades));
@@ -480,7 +484,7 @@ int main() { try {
         constexpr int slopeTile = 256;
         constexpr int slopeAtlas = slopeTile * 2;
         const glm::mat4 slopeView = glm::lookAtRH(glm::vec3(0, 0, 2), glm::vec3(0, 0, 0), glm::vec3(0, 1, 0));
-        const glm::mat4 slopeProj = glm::perspectiveRH_NO(glm::radians(45.f), 16.f / 9.f, 0.1f, 300.f);
+        const glm::mat4 slopeProj = glm::perspectiveRH_ZO(glm::radians(45.f), 16.f / 9.f, 300.f, 0.1f);
         auto slopeCSM = DirectionalCSM::Fit(slopeView, slopeProj, 0.1f, 50.f, {0, 0, -1}, slopeTile, 40.f);
         for (int i = 0; i < 4; ++i)
             slopeCSM.atlasUV[i] = {0.5f, 0.5f, 0.5f * (i % 2), 0.5f * (i / 2)};
@@ -533,7 +537,6 @@ int main() { try {
         };
         auto renderSlopeAtlas = [&](bool withBlocker) {
             glBindFramebuffer(GL_FRAMEBUFFER, sfbo);
-            glClipControl(GL_LOWER_LEFT, GL_ZERO_TO_ONE);
             glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LESS);
             glClearDepth(1.0); glClear(GL_DEPTH_BUFFER_BIT);
             glEnable(GL_SCISSOR_TEST);
@@ -544,13 +547,12 @@ int main() { try {
                 drawSlope(slopeCSM.viewProj[i], withBlocker);
             }
             glDisable(GL_SCISSOR_TEST); glDisable(GL_DEPTH_TEST);
-            glClipControl(GL_LOWER_LEFT, GL_NEGATIVE_ONE_TO_ONE);
             glBindFramebuffer(GL_FRAMEBUFFER, fbo);
             glViewport(0, 0, 1, 1);
             glBindVertexArray(vao);
         };
 
-        glm::mat4 receiverInvVP(1);
+        glm::mat4 receiverInvVP = invVP;
         glm::vec3 receiverEye(0, 0, 1);
         auto evalSlopeDeferred = [&](bool shadowed, glm::vec2 uv = glm::vec2(0.5f), float depth = 0.5f) {
             auto l = directional; l.params.w = shadowed ? 1.f : 0.f;
@@ -593,7 +595,7 @@ int main() { try {
 
         // A receiver beyond the old fixed 50-unit cutoff must still sample the atlas.
         slopeCSM = DirectionalCSM::FitCamera(glm::lookAtRH(glm::vec3(0,0,150), glm::vec3(0), glm::vec3(0,1,0)),
-            glm::perspectiveRH_NO(glm::radians(45.f), 1.2f, 0.1f, 1000.f), 0.1f, 1000.f, {0,0,-1}, slopeTile, 0.f);
+            glm::perspectiveRH_ZO(glm::radians(45.f), 1.2f, 1000.f, 0.1f), 0.1f, 1000.f, {0,0,-1}, slopeTile, 0.f);
         for (int i = 0; i < 4; ++i)
             slopeCSM.atlasUV[i] = {0.5f, 0.5f, 0.5f * (i % 2), 0.5f * (i / 2)};
         for (int i = 0; i < 6; ++i)
@@ -601,10 +603,9 @@ int main() { try {
         renderSlopeAtlas(true);
         Close(evalSlopeDeferred(true), glm::vec3(0.f), 0.001f, "CSM distant indoor receiver");
 
-        // Render a tilted wall through a real OpenGL D24 camera buffer. At 300 units
-        // each depth step spans ~0.054 units, larger than the tight last cascade's bias.
+        // Render a tilted wall into the reversed-Z camera buffer. The CSM stays standard Z.
         constexpr int pixels = 32;
-        const auto projection = glm::perspectiveRH_NO(glm::radians(1.2f), 1.f, 0.1f, 1000.f);
+        const auto projection = glm::perspectiveRH_ZO(glm::radians(1.2f), 1.f, 1000.f, 0.1f);
         receiverInvVP = glm::inverse(projection);
         receiverEye = glm::vec3(0);
         const glm::vec2 tilt(0.25f, 0.125f);
@@ -623,21 +624,32 @@ int main() { try {
         GLuint cameraDepth;
         glGenTextures(1, &cameraDepth);
         glBindTexture(GL_TEXTURE_2D, cameraDepth);
-        glTexStorage2D(GL_TEXTURE_2D, 1, GL_DEPTH_COMPONENT24, pixels, pixels);
+        glTexStorage2D(GL_TEXTURE_2D, 1, GL_DEPTH32F_STENCIL8, pixels, pixels);
         glBindFramebuffer(GL_FRAMEBUFFER, sfbo);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, cameraDepth, 0);
-        Require(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE, "CSM camera D24 FBO");
-        glClipControl(GL_LOWER_LEFT, GL_NEGATIVE_ONE_TO_ONE);
+        Require(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE, "CSM camera D32F FBO");
         glViewport(0, 0, pixels, pixels);
-        glEnable(GL_DEPTH_TEST);
-        glClear(GL_DEPTH_BUFFER_BIT);
+        glEnable(GL_DEPTH_TEST); glDepthFunc(GL_GREATER);
+        glClearDepth(0.0); glClear(GL_DEPTH_BUFFER_BIT);
         drawSlope(projection, false);
         std::array<float, pixels> row{};
         glReadPixels(0, pixels / 2, pixels, 1, GL_DEPTH_COMPONENT, GL_FLOAT, row.data());
         glDisable(GL_DEPTH_TEST);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, sdepth, 0);
         glDeleteTextures(1, &cameraDepth);
-        Require(row.back() < 1.f && row.back() - row.front() > 16.f / 16777215.f, "CSM insufficient D24 steps");
+        // At z=300 one D24 step spans ~0.054 world units. Require a reconstruction
+        // error below 1% of that step for every rasterized sample.
+        float maxWallError = 0.f;
+        for (int x = 0; x < pixels; ++x) {
+            Require(row[x] > 0.f && (x == 0 || row[x] < row[x-1]), "CSM reversed-Z wall depth order");
+            const glm::vec2 uv = (glm::vec2(x, pixels / 2) + 0.5f) / float(pixels);
+            const auto p = receiverInvVP * glm::vec4(uv * 2.f - 1.f, row[x], 1.f);
+            const auto world = glm::vec3(p) / p.w;
+            const float error = std::abs(world.z + 300.f + glm::dot(tilt, glm::vec2(world)));
+            Require(error < 0.0005f, "CSM reversed-Z D32F far wall precision");
+            maxWallError = std::max(maxWallError, error);
+        }
+        std::cout << "Reversed-Z D32F far wall max error = " << maxWallError << "\n";
 
         // Replay each pixel with its own screen UV in the one-pixel deferred fixture.
         for (bool blocked : {false, true}) {
@@ -647,7 +659,7 @@ int main() { try {
                 const auto reference = evalSlopeDeferred(false, uv, row[x]);
                 Require(reference.r > 0.1f, "CSM far wall reference is dark");
                 Close(evalSlopeDeferred(true, uv, row[x]), blocked ? glm::vec3(0) : reference, 0.001f,
-                    blocked ? "CSM far wall blocker" : "CSM far wall D24 self-shadow acne");
+                    blocked ? "CSM far wall blocker" : "CSM far wall D32F self-shadow acne");
             }
         }
 
@@ -712,7 +724,6 @@ int main() { try {
             glUniformMatrix4fv(glGetUniformLocation(shadowProg, "pc.model"), 1, GL_FALSE, &identity[0][0]);
             glBindVertexArray(lvao);
             glBindBufferBase(GL_UNIFORM_BUFFER, 0, lvp);
-            glClipControl(GL_LOWER_LEFT, GL_ZERO_TO_ONE);
             glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LESS);
             glClearDepth(1.0); glClear(GL_DEPTH_BUFFER_BIT);
             glEnable(GL_SCISSOR_TEST);
@@ -731,7 +742,6 @@ int main() { try {
                 }
             }
             glDisable(GL_SCISSOR_TEST); glDisable(GL_DEPTH_TEST);
-            glClipControl(GL_LOWER_LEFT, GL_NEGATIVE_ONE_TO_ONE);
             glBindFramebuffer(GL_FRAMEBUFFER, fbo);
             glViewport(0, 0, 1, 1);
             glBindVertexArray(vao);

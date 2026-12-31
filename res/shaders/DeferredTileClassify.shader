@@ -46,7 +46,7 @@ void main()
     {
         float depth = texelFetch(u_Depth, ivec2(pixel), 0).r;
         vec4 normalData = texelFetch(u_GBufferNormal, ivec2(pixel), 0);
-        if (depth >= 1.0 || dot(normalData.xyz, normalData.xyz) < 1e-6)
+        if (depth <= 0.0 || dot(normalData.xyz, normalData.xyz) < 1e-6)
         {
             // Sky background or ForwardOpaque pixel (drawn after DeferredLight): clear once here.
             imageStore(u_LightOutput, ivec2(pixel), vec4(0.0));

@@ -92,7 +92,7 @@ struct SkyBox
         desc.cullMode = CullMode::None;
         desc.depthTest = true;
         desc.depthWrite = false;
-        desc.depthOp = CompareOp::LessEqual;
+        desc.depthOp = CompareOp::GreaterEqual;
         desc.descriptorSets = { m_DescriptorSet };
 
         m_Pipeline = builder.CreatePipeline(shader, layout, &desc);

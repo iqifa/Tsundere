@@ -468,7 +468,7 @@ private:
 		const float nearPlane = (::std::max)(0.01f, m_PreviewFocusRadius * 0.01f);
 		const float farPlane = glm::length(eye - modelCenter) + m_PreviewRadius * 4.0f;
 		const glm::mat4 view = glm::lookAt(eye, m_PreviewTarget, glm::vec3(0.0f, 1.0f, 0.0f));
-		const glm::mat4 proj = glm::perspective(glm::radians(35.0f), aspect, nearPlane, farPlane);
+		const glm::mat4 proj = glm::perspectiveRH_ZO(glm::radians(35.0f), aspect, farPlane, nearPlane);
 
 		PreviewCameraUBO camera{};
 		camera.viewProj = proj * view;
@@ -489,7 +489,7 @@ private:
 		begin.hasDepth = true;
 		begin.depth.loadOp = AttachmentLoadOp::Clear;
 		begin.depth.stencilLoadOp = AttachmentLoadOp::Clear;
-		begin.depth.clearDepth = 1.0f;
+		begin.depth.clearDepth = 0.0f;
 
 		cmd->BeginRenderPass(m_PreviewFramebuffer, begin);
 		cmd->SetViewport({ 0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f });
@@ -575,7 +575,7 @@ private:
 		desc.cullMode = CullMode::None;
 		desc.depthTest = true;
 		desc.depthWrite = true;
-		desc.depthOp = CompareOp::Less;
+		desc.depthOp = CompareOp::Greater;
 		desc.srcBlend = BlendFactor::One;
 		desc.dstBlend = BlendFactor::Zero;
 		desc.pushConstantSize = sizeof(PreviewPush);

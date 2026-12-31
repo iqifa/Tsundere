@@ -1,6 +1,7 @@
 #include <GL/glew.h>
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
+#include <glm/gtc/matrix_transform.hpp>
 #include <cmath>
 #include <array>
 #include <filesystem>
@@ -66,9 +67,10 @@ try {
         Require(preview.Reflection.PushConstants.at(0).Size==16,"Preview parameter layout");
     }
     Require(glfwInit(),"GLFW");glfwWindowHint(GLFW_VISIBLE,GLFW_FALSE);
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR,4);glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR,3);
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR,4);glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR,5);
     auto window=glfwCreateWindow(8,8,"Preview regression",nullptr,nullptr);Require(window,"GL context");
     glfwMakeContextCurrent(window);glewExperimental=GL_TRUE;Require(glewInit()==GLEW_OK,"GLEW");glGetError();
+    glClipControl(GL_LOWER_LEFT, GL_ZERO_TO_ONE);
     GLuint vao,fbo;glGenVertexArrays(1,&vao);glBindVertexArray(vao);
     glGenFramebuffers(1,&fbo);glBindFramebuffer(GL_FRAMEBUFFER,fbo);glViewport(0,0,8,8);
     GLuint post=Program("res/shaders/PostProcess.shader"),preview=Program("res/shaders/ViewportPreview.shader");
@@ -95,6 +97,19 @@ try {
         result=draw(post,input,display,{0,0,float(effect),0},{0,1,0,0});
         for(int c=0;c<4;c++) Near(result[c],sample[c],"Neutral post effect",0.003f);
     }
+    // Use R as device depth and G as a single bright texel on the focal plane.
+    const auto projection = glm::perspectiveRH_ZO(1.f, 1.f, 1000.f, 0.1f);
+    const auto clip = projection * glm::vec4(0,0,-300,1);
+    const float z = clip.z / clip.w;
+    std::vector<float> wall(8*8*4);
+    for (int i=0; i<64; ++i) wall[i*4] = z;
+    wall[(4*8+4)*4+1] = 1.f;
+    GLuint focus = Texture(GL_RGBA32F,8,8,GL_RGBA,wall.data());
+    const std::array<float,4> dof{projection[2][2],projection[3][2],3,0};
+    Near(draw(post,focus,display,dof,{300,0.1f,3,0})[1],1.f,"Far wall in focus");
+    Require(draw(post,focus,display,dof,{30,0.1f,3,0})[1]<0.25f,"Far wall out of focus");
+    Near(draw(preview,focus,display,{2,0,2*z,0},{})[0],0.5f,"Raw reversed depth range");
+    glDeleteTextures(1,&focus);
     // The conversion pass must remove padding without scaling or shifting texels.
     std::vector<float> padded(12*20*4);
     for(int y=0;y<20;++y) for(int x=0;x<12;++x) padded[(y*12+x)*4]=float(y*12+x);

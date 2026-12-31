@@ -246,7 +246,7 @@ void GLFramebuffer::Invalidate()
     // Depth-stencil attachment
     if (m_HasDepthStencil)
     {
-        Format depthFmt = Format::D24_UNORM_S8_UINT;
+        const Format depthFmt = GetDepthAttachmentFormat();
         m_DepthStencilAttachment = GLCreateAttachment(depthFmt, m_Samples);
         m_DepthAttachmentRef = CreateRef<GLTexture2D>(m_DepthStencilAttachment, m_Width, m_Height, depthFmt, m_Samples);
 

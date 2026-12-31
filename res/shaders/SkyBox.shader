@@ -17,6 +17,7 @@ void main()
 {
     TexCoords = aPos;
     gl_Position = proj * view * vec4(aPos, 1.0);
+    gl_Position.z = 0.0;
     v_CurrentClipPos = gl_Position;
     v_PreviousClipPos = prevViewProj * vec4(aPos, 1.0);
 }

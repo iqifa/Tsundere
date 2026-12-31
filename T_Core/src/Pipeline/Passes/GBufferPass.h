@@ -72,7 +72,7 @@ public:
 		RDGTextureDesc depthDesc;
 		depthDesc.width = m_Width;
 		depthDesc.height = m_Height;
-		depthDesc.format = Format::D24_UNORM_S8_UINT;
+		depthDesc.format = Format::D32_SFLOAT_S8_UINT;
 		depthDesc.usage = TextureUsage::DepthStencil | TextureUsage::Sampled | TextureUsage::TransferSrc;
 		depthDesc.minFilter = FilterMode::Nearest;
 		depthDesc.magFilter = FilterMode::Nearest;
@@ -105,9 +105,9 @@ public:
 		builder.SetColorOutput(4, m_Emissive, RGLoadOp::Clear, { 0,0,0,0 });
 		builder.Export(m_Emissive);
 		if (usePreZ)
-			builder.SetDepthOutput(m_Depth, RGLoadOp::Load, 1.0f, false);
+			builder.SetDepthOutput(m_Depth, RGLoadOp::Load, 0.0f, false);
 		else
-			builder.SetDepthOutput(m_Depth, RGLoadOp::Clear, 1.0f);
+			builder.SetDepthOutput(m_Depth, RGLoadOp::Clear, 0.0f);
 		builder.SetStencilOps(RGLoadOp::Clear, 0);
 
 		if (usePreZ != m_UsingPreZ)
@@ -117,7 +117,7 @@ public:
 			m_ScenePipeline.reset();
 		}
 		m_CubePipelineDesc.depthWrite = !m_UsingPreZ;
-		m_CubePipelineDesc.depthOp = m_UsingPreZ ? CompareOp::LessEqual : CompareOp::Less;
+		m_CubePipelineDesc.depthOp = m_UsingPreZ ? CompareOp::GreaterEqual : CompareOp::Greater;
 
 		builder.Export(m_SceneColor);
 		builder.Export(m_Normal);
@@ -147,7 +147,7 @@ public:
 		PipelineDesc materialDesc = m_CubePipelineDesc;
 		materialDesc.renderingSignature.colorFormats = {
 			Format::RGBA16F, Format::RGBA8_UNORM, Format::RG16F, Format::RG16F, Format::RGBA16F };
-		materialDesc.renderingSignature.depthFormat = Format::D24_UNORM_S8_UINT;
+		materialDesc.renderingSignature.depthFormat = depthDesc.format;
 		m_MaterialRenderer.ConfigurePipeline(std::move(materialDesc));
 
 		if (!m_ScenePipeline)
@@ -188,7 +188,7 @@ public:
 
 		// 2. ������Ⱦ״̬
 		cmd.SetDepthTest(true);
-		cmd.SetDepthFunc(m_UsingPreZ ? CompareOp::LessEqual : CompareOp::Less);
+		cmd.SetDepthFunc(m_CubePipelineDesc.depthOp);
 
 		// 3. ��ȡ�������
 		const auto& frameCamera = m_FrameData->Camera;

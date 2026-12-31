@@ -8,24 +8,15 @@ const float TS_SS_PI      = 3.14159265359;
 const float TS_SS_HALF_PI = 1.57079632679;
 const float TS_SS_TWO_PI  = 6.28318530718;
 
-// Converts hardware depth buffer value [0, 1] to clip-space Z.
+// Both backends use [0, 1] clip Z. Camera depth is 1 at near and 0 at far.
 float DeviceDepthToClipZ(float deviceDepth)
 {
-#ifdef TS_VULKAN
     return deviceDepth;
-#else
-    return deviceDepth * 2.0 - 1.0;
-#endif
 }
 
-// Converts clip-space Z back to hardware depth buffer range [0, 1].
 float ClipZToDeviceDepth(float clipZ)
 {
-#ifdef TS_VULKAN
     return clipZ;
-#else
-    return clipZ * 0.5 + 0.5;
-#endif
 }
 
 // Reconstructs world-space position from screen UV [0, 1], device depth [0, 1],
@@ -33,10 +24,18 @@ float ClipZToDeviceDepth(float clipZ)
 vec3 ReconstructWorldPosition(vec2 uv, float deviceDepth, mat4 invViewProj)
 {
     vec2 xy = uv * 2.0 - 1.0;
-    // Fuse the nearly cancelling Z and translation terms in W before adding XY.
     precise vec4 worldPos = fma(invViewProj[2], vec4(DeviceDepthToClipZ(deviceDepth)), invViewProj[3]);
     worldPos += invViewProj[0] * xy.x + invViewProj[1] * xy.y;
     return worldPos.xyz / max(worldPos.w, 1e-6);
+}
+
+// Differentiate the homogeneous divide at fixed screen XY. Camera inverse VP
+// has W independent of XY. Bound one D32F step by the relative FP32 spacing.
+vec3 CameraDepthStepVector(vec3 worldPos, float depth, mat4 invVP)
+{
+    float w = max(fma(invVP[2].w, DeviceDepthToClipZ(depth), invVP[3].w), 1e-6);
+    vec3 derivative = (invVP[2].xyz - worldPos * invVP[2].w) / w;
+    return derivative * (max(depth, 1e-6) * exp2(-23.0));
 }
 
 // Reconstructs view-space position (right-handed, -Z forward) from screen UV [0, 1],

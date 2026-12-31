@@ -371,12 +371,11 @@ void main()
     float depth = texture(u_Depth, v_TexCoord).r;
 
     // Sky pixel (no geometry rendered)
-    if (depth >= 1.0)
+    if (depth <= 0.0)
     {
         // Reconstruct world-space direction from screen UV
-        vec4 clipPos = vec4(v_TexCoord * 2.0 - 1.0, 0.99999, 1.0);
+        vec4 clipPos = vec4(v_TexCoord * 2.0 - 1.0, 0.0, 1.0);
         vec4 worldPos = u_InvViewProjNoTrans * clipPos;
-        worldPos /= worldPos.w;
         vec3 viewDir = normalize(worldPos.xyz);
         o_Color = texture(u_Skybox, viewDir);
         return;
@@ -397,8 +396,7 @@ void main()
     // Linearize depth for display (non-linear z-buffer is unreadable)
     if (u_DebugMode == 5)
     {
-        float z_ndc = depth * 2.0 - 1.0;
-        float linearDepth = (2.0 * u_Near * u_Far) / (u_Far + u_Near - z_ndc * (u_Far - u_Near));
+        float linearDepth = (u_Near * u_Far) / (u_Near + depth * (u_Far - u_Near));
         float displayDepth = (linearDepth - u_Near) / (u_Far - u_Near);
         o_Color = vec4(vec3(displayDepth), 1.0); return;
     }

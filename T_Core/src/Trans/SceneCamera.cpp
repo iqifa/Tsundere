@@ -69,7 +69,8 @@ mat4 SceneCamera::GetViewFront()
 
 mat4 SceneCamera::GetProj()
 {
-	return glm::perspective(radians(fov), m_AspectRatio, near_plan, far_plane);
+	// Both backends clip Z to [0, 1]. Swapping the planes maps near to 1 and far to 0.
+	return glm::perspectiveRH_ZO(radians(fov), m_AspectRatio, far_plane, near_plan);
 }
 
 bool SceneCamera::SetClipPlanes(float nearPlane, float farPlane)

@@ -26,7 +26,7 @@ void main()
     float z = texelFetch(depthMap, p, 0).r;
     vec4 full = texelFetch(fullLight, p, 0);
     vec4 lit = texelFetch(visibleLight, p, 0);
-    if (z >= 1.0 || max(full.r, max(full.g, full.b)) < 1e-5)
+    if (z <= 0.0 || max(full.r, max(full.g, full.b)) < 1e-5)
     {
         imageStore(temporal, p, vec4(0));
         imageStore(guide, p, vec4(0));

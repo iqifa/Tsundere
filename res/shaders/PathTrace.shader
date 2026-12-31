@@ -327,7 +327,7 @@ void main()
 
 	// Ray generation
 	vec2 ndc = uv * 2.0 - 1.0;
-	vec4 clip = vec4(ndc, -1.0, 1.0);
+	vec4 clip = vec4(ndc, 1.0, 1.0);
 	vec4 view = u_InvProj * clip;
 	view /= view.w;
 	vec4 world = u_InvView * vec4(view.xyz, 1.0);

@@ -42,7 +42,7 @@ public:
 		RDGTextureDesc depthDesc;
 		depthDesc.width = m_Width;
 		depthDesc.height = m_Height;
-		depthDesc.format = Format::D24_UNORM_S8_UINT;
+		depthDesc.format = Format::D32_SFLOAT_S8_UINT;
 		depthDesc.usage = TextureUsage::DepthStencil | TextureUsage::Sampled | TextureUsage::TransferSrc;
 		depthDesc.minFilter = FilterMode::Nearest;
 		depthDesc.magFilter = FilterMode::Nearest;
@@ -65,14 +65,14 @@ public:
 			m_DepthMS = builder.CreateTexture("DepthMS", depthMSDesc);
 
 			builder.SetColorOutput(0, normalMS, RGLoadOp::Clear, { 0.0f, 0.0f, 0.0f, 0.0f });
-			builder.SetDepthOutput(m_DepthMS, RGLoadOp::Clear, 1.0f);
+			builder.SetDepthOutput(m_DepthMS, RGLoadOp::Clear, 0.0f);
 			builder.SetColorResolve(0, m_Normal);
 			builder.SetDepthResolve(m_Depth);
 		}
 		else
 		{
 			builder.SetColorOutput(0, m_Normal, RGLoadOp::Clear, { 0.0f, 0.0f, 0.0f, 0.0f });
-			builder.SetDepthOutput(m_Depth, RGLoadOp::Clear, 1.0f);
+			builder.SetDepthOutput(m_Depth, RGLoadOp::Clear, 0.0f);
 		}
 
 		builder.Export(m_Normal);
@@ -94,7 +94,7 @@ public:
 			desc.cullMode = CullMode::Back;
 			desc.depthTest = true;
 			desc.depthWrite = true;
-			desc.depthOp = CompareOp::Less;
+			desc.depthOp = CompareOp::Greater;
 			desc.pushConstantSize = sizeof(DrawPushConstants);
 			desc.descriptorSets = { m_DescriptorSet };
 			m_Pipeline = builder.CreatePipeline(m_Shader, m_VertexLayout, &desc);
@@ -115,7 +115,7 @@ public:
 		m_CameraUBO->Upload(&camera, sizeof(camera));
 
 		cmd.SetDepthTest(true);
-		cmd.SetDepthFunc(CompareOp::Less);
+		cmd.SetDepthFunc(CompareOp::Greater);
 
 		m_DescriptorSet->Reset();
 		m_DescriptorSet->BindUniformBuffer(2, m_CameraUBO);

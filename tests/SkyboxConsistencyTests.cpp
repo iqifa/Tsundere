@@ -1,6 +1,7 @@
 #include <GL/glew.h>
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
+#include <glm/gtc/matrix_transform.hpp>
 #include "Platform/ShaderCompiler.h"
 #include "Debug/Debug.h"
 #include <spdlog/sinks/stdout_color_sinks.h>
@@ -61,6 +62,7 @@ int main() { try {
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR,4); glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR,5);
     auto window=glfwCreateWindow(4,4,"sky test",nullptr,nullptr); Require(window,"GL context");
     glfwMakeContextCurrent(window); glewExperimental=GL_TRUE; Require(glewInit()==GLEW_OK,"GLEW"); glGetError();
+    glClipControl(GL_LOWER_LEFT, GL_ZERO_TO_ONE);
     GLuint programs[]={Program(paths[0]),Program(paths[1]),Program(paths[2])};
     GLuint vao,vbo; glGenVertexArrays(1,&vao); glBindVertexArray(vao);
     float vertices[]={-1,-1,1, 3,-1,1, -1,3,1};
@@ -74,7 +76,11 @@ int main() { try {
     glTexParameteri(GL_TEXTURE_CUBE_MAP,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
     GLuint output=Texture(GL_RGBA32F), fbo; glGenFramebuffers(1,&fbo); glBindFramebuffer(GL_FRAMEBUFFER,fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,output,0);
+    GLuint skyDepth; glGenRenderbuffers(1,&skyDepth); glBindRenderbuffer(GL_RENDERBUFFER,skyDepth);
+    glRenderbufferStorage(GL_RENDERBUFFER,GL_DEPTH32F_STENCIL8,1,1);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_DEPTH_STENCIL_ATTACHMENT,GL_RENDERBUFFER,skyDepth);
     Require(glCheckFramebufferStatus(GL_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE,"FBO"); glViewport(0,0,1,1);
+    glEnable(GL_DEPTH_TEST); glDepthFunc(GL_GEQUAL); glClearDepth(0.0); glClear(GL_DEPTH_BUFFER_BIT);
     glBindImageTexture(1,output,0,GL_FALSE,0,GL_WRITE_ONLY,GL_RGBA32F);
     float maxError=0;
     for(int level=0;level<256;level++) {
@@ -89,6 +95,11 @@ int main() { try {
             glUseProgram(programs[path]);
             if(path<2) glDrawArrays(GL_TRIANGLES,0,3);
             else {glDispatchCompute(1,1,1); glMemoryBarrier(GL_ALL_BARRIER_BITS);}
+            if (level==0 && path<2) {
+                float z=1;
+                glReadPixels(0,0,1,1,GL_DEPTH_COMPONENT,GL_FLOAT,&z);
+                Require(z==0.f,"Skybox must rasterize at the reversed-Z far plane");
+            }
             float rgba[4]; glReadPixels(0,0,1,1,GL_RGBA,GL_FLOAT,rgba);
             for(int c=0;c<3;c++) {
                 float s=pixel[c]/255.0f;
@@ -106,9 +117,12 @@ int main() { try {
     glActiveTexture(GL_TEXTURE12); glBindTexture(GL_TEXTURE_CUBE_MAP,cube);
     const unsigned char white[]={255,255,255,255};
     for(int face=0;face<6;face++) glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X+face,0,GL_RGBA8,1,1,0,GL_RGBA,GL_UNSIGNED_BYTE,white);
-    glBindBuffer(GL_UNIFORM_BUFFER,ubo); glBufferData(GL_UNIFORM_BUFFER,64,camera,GL_DYNAMIC_DRAW);
+    glDisable(GL_DEPTH_TEST);
+    struct { glm::mat4 inverseSkyViewProj; glm::vec4 previewParams; } skyCamera{
+        glm::inverse(glm::perspectiveRH_ZO(1.f, 1.f, 1000.f, 0.1f)), glm::vec4(0.f)};
+    glBindBuffer(GL_UNIFORM_BUFFER,ubo); glBufferData(GL_UNIFORM_BUFFER,sizeof(skyCamera),&skyCamera,GL_DYNAMIC_DRAW);
     glUseProgram(composite);
-    for(float coverage : {0.0f,0.25f,0.5f,1.0f}) for(float z : {0.4f,1.0f}) {
+    for(float coverage : {0.0f,0.25f,0.5f,1.0f}) for(float z : {0.0f,0.4f,1.0f}) {
         float surface[]={0.2f*coverage,0.4f*coverage,0.6f*coverage,coverage};
         float depths[]={z,z,z,z};
         glActiveTexture(GL_TEXTURE10);glBindTexture(GL_TEXTURE_2D,source);
@@ -129,7 +143,7 @@ int main() { try {
     glActiveTexture(GL_TEXTURE12);glBindTexture(GL_TEXTURE_2D,velocity);
     glTexSubImage2D(GL_TEXTURE_2D,0,0,0,1,1,GL_RGBA,GL_FLOAT,zero);
     glVertexAttrib2f(1,0.5f,0.5f); glUseProgram(taa);
-    for(float coverage : {0.0f,0.25f,1.0f}) for(float z : {0.4f,1.0f}) for(int valid : {0,1}) {
+    for(float coverage : {0.0f,0.25f,1.0f}) for(float z : {0.0f,0.4f,1.0f}) for(int valid : {0,1}) {
         float frame[36]={};for(int m=0;m<2;m++)for(int i=0;i<4;i++)frame[m*16+i*5]=1;
         std::memcpy(&frame[34],&valid,sizeof(valid));
         glBindBuffer(GL_UNIFORM_BUFFER,ubo);glBufferData(GL_UNIFORM_BUFFER,sizeof(frame),frame,GL_DYNAMIC_DRAW);

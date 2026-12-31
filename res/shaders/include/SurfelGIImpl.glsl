@@ -17,7 +17,7 @@ layout(std140, binding = 0) uniform SurfelFrame
     uvec4 u_Config;      // light count, viewport width, height, ray budget
     uvec4 u_Geometry;    // remap, previous/current counts, flags: bounce/cutout/probe reset/relight/edit/cosine-only, lightcut size << 6
     uvec4 u_Frame;       // frame, reset, tile columns, tile rows
-    vec4 u_Disk;         // target pixel radius, minimum world radius, max unused frames, reserved
+    vec4 u_Disk;         // target pixel radius, minimum world radius, max unused frames, has lighting
 };
 
 #define PT_CUSTOM_FRAME
@@ -298,12 +298,8 @@ void MarkUsed(uint id)
 
 vec3 ReconstructPosition(ivec2 pixel, float depth)
 {
-    vec2 xy = (vec2(pixel) + 0.5) / vec2(u_Config.yz) * 2.0 - 1.0;
-    // At far depths the Z and translation terms nearly cancel in W.
-    // Fuse them before adding XY so rounding cannot cost another depth step.
-    precise vec4 h = fma(u_InvViewProj[2], vec4(DeviceDepthToClipZ(depth)), u_InvViewProj[3]);
-    h += u_InvViewProj[0] * xy.x + u_InvViewProj[1] * xy.y;
-    return h.xyz / max(h.w, 1e-6);
+    vec2 uv = (vec2(pixel) + 0.5) / vec2(u_Config.yz);
+    return ReconstructWorldPosition(uv, depth, u_InvViewProj);
 }
 
 float WorldPixelSize(vec3 p)
@@ -312,28 +308,14 @@ float WorldPixelSize(vec3 p)
     return u_Environment.x * mix(1.0, max(z, 0.001), u_Environment.y);
 }
 
-// Differentiate the homogeneous divide at fixed screen XY. One D24 step
-// (also one FP32 ULP near 1) spans twice as much clip Z on OpenGL.
-vec3 DepthStepVector(vec3 worldPos, float depth)
-{
-    float clipZ = DeviceDepthToClipZ(depth);
-    float w = max(fma(u_InvViewProj[2].w, clipZ, u_InvViewProj[3].w), 1e-6);
-    vec3 dPdClipZ = (u_InvViewProj[2].xyz - worldPos * u_InvViewProj[2].w) / w;
-#ifdef TS_VULKAN
-    return dPdClipZ * (1.0 / 16777216.0);
-#else
-    return dPdClipZ * (2.0 / 16777216.0);
-#endif
-}
-
 float DepthPositionError(vec3 worldPos, float depth)
 {
-    return length(DepthStepVector(worldPos, depth));
+    return length(CameraDepthStepVector(worldPos, depth, u_InvViewProj));
 }
 
 float DepthPlaneError(vec3 worldPos, vec3 normal, float depth)
 {
-    return abs(dot(normal, DepthStepVector(worldPos, depth)));
+    return abs(dot(normal, CameraDepthStepVector(worldPos, depth, u_InvViewProj)));
 }
 
 vec3 SurfaceDerivative(ivec2 pixel, ivec2 axis, float depth, vec3 position)
@@ -347,7 +329,7 @@ vec3 SurfaceDerivative(ivec2 pixel, ivec2 axis, float depth, vec3 position)
     bool backward = hi == pixel || (lo != pixel && abs(left) < abs(right));
     // At an inside corner the closer sample in depth can be on the
     // other face. Projected depth is affine on each planar triangle.
-    if (abs(left - right) > 1e-6 && max(nearDepth, farDepth) < 1.0 &&
+    if (abs(left - right) > 1e-6 && min(nearDepth, farDepth) > 0.0 &&
         all(greaterThanEqual(lo - axis, ivec2(0))) && all(lessThan(hi + axis, ivec2(u_Config.yz))))
     {
         float leftError = abs(left - (nearDepth - texelFetch(u_Depth, lo - axis, 0).r));
@@ -362,8 +344,8 @@ vec4 ReconstructSurface(ivec2 p)
 {
     float depth = texelFetch(u_Depth, p, 0).r;
     vec4 n = texelFetch(u_Normal, p, 0);
-    if (depth >= 1.0 || dot(n.xyz, n.xyz) < 0.25 || int(round(n.w)) == TS_UNLIT)
-        return vec4(0, 0, 0, 1);
+    if (depth <= 0.0 || dot(n.xyz, n.xyz) < 0.25 || int(round(n.w)) == TS_UNLIT)
+        return vec4(0);
     vec3 shadingNormal = normalize(n.xyz);
     vec3 position = ReconstructPosition(p, depth);
     vec3 dx = SurfaceDerivative(p, ivec2(1, 0), depth, position);
@@ -393,7 +375,7 @@ bool ReadSurface(uvec2 pixel, out vec3 position, out vec3 normal, out float dept
 {
     vec4 surface = imageLoad(u_SurfaceData, ivec2(pixel));
     depth = surface.w;
-    if (depth >= 1.0)
+    if (depth <= 0.0)
         return false;
     normal = surface.xyz;
     position = ReconstructPosition(ivec2(pixel), depth);
@@ -978,7 +960,9 @@ vec3 HitIrradiance(PTHit hit, vec3 p, vec3 n, uint sourceFrame)
         if (feedback && representative != EMPTY)
             MarkBounce(representative, sourceFrame);
     }
-    return sum / max(total, 0.47675);
+    // Retain relay coverage in the dark, but stop recycling the previous
+    // frame's irradiance when the last light, emitter and sky are off.
+    return u_Disk.w > 0.0 ? sum / max(total, 0.47675) : vec3(0);
 }
 
 #ifdef TS_SURFEL_LIGHTCUTS
@@ -1858,7 +1842,7 @@ void main()
             // Behind the eye, signed view depth collapses to zero. Preserve
             // the last useful footprint while still respecting grid bounds.
             vec4 clip = u_ViewProj * vec4(s.positionRadius.xyz, 1);
-            if (clip.w > 0.0 && clip.z >= 0.0 && all(lessThanEqual(abs(clip.xy), vec2(clip.w))))
+            if (clip.w > 0.0 && clip.z >= 0.0 && clip.z <= clip.w && all(lessThanEqual(abs(clip.xy), vec2(clip.w))))
                 s.positionRadius.w = SurfelRadius(s.positionRadius.xyz, s.normal.xyz);
             else
                 s.positionRadius.w = min(s.positionRadius.w, SurfelGridRadiusLimit(s.positionRadius.xyz - u_GridOrigin.xyz));
