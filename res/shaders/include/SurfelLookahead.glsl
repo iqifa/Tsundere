@@ -68,7 +68,9 @@ void FindAhead(uint index)
     {
         uvec2 pixel = min(uvec2(uv * vec2(u_Config.yz)), u_Config.yz - 1u);
         vec3 q, m;
-        if (!ReadSurface(pixel, q, m) || dot(m, n) < 0.95 || length(q - p) > 2.0 * pixelSize)
+        float qDepth;
+        if (!ReadSurface(pixel, q, m, qDepth) || dot(m, n) < 0.95 ||
+            length(q - p) > 2.0 * pixelSize + 2.0 * DepthPositionError(q, qDepth))
             return;
     }
 
@@ -81,7 +83,7 @@ void FindAhead(uint index)
     // Fill the leading edge first without adding more intersection queries.
     float urgent = 1.0 - smoothstep(0.0, max(1.0, float(width) / 3.0), inset);
     float probability = (1.0 + urgent) * 1.5 * area / (PI * radius * radius);
-    if (PT_Rand(rng) < probability && !AlreadyCovered(p, n, threshold, false))
+    if (PT_Rand(rng) < probability && !AlreadyCovered(p, n, 0.0, threshold, false))
         u_Ahead[index] = anchor;
 }
 
